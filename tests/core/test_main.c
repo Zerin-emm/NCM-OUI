@@ -15,6 +15,7 @@
 #include "../../core/crypto/ncm_crypto.h"
 #include "../../core/json/ncm_json.h"
 #include "../../core/ncm/ncm.h"
+#include "../../core/plan/ncm_plan.h"
 #include "../../core/tag/ncm_tag.h"
 #include "../../core/util/ncm_util.h"
 
@@ -851,6 +852,333 @@ static void test_tag(void)
           NCM_TAG_UNSUPPORTED_FORMAT);
 }
 
+/* ---------------- 路径规划测试 ---------------- */
+
+static void write_wide_bytes(const wchar_t *path, const void *data, size_t len)
+{
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD written = 0;
+    WriteFile(h, data, (DWORD)len, &written, NULL);
+    CloseHandle(h);
+}
+
+static int wide_exists(const wchar_t *path)
+{
+    return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+}
+
+static int wide_file_equals(const wchar_t *path, const void *data, size_t len)
+{
+    size_t got_len = 0;
+    uint8_t *got = slurp_file(path, &got_len);
+    if (!got) return 0;
+    int equal = got_len == len && (len == 0 || memcmp(got, data, len) == 0);
+    free(got);
+    return equal;
+}
+
+static void test_plan(void)
+{
+    char err[256] = {0};
+
+    /* 文件名清洗 */
+    char *s = ncm_plan_safe_name("a/b:c*?\"<>|");
+    CHECK_STR(s, "a_b_c______");
+    free(s);
+    s = ncm_plan_safe_name("  trailing.  ");
+    CHECK_STR(s, "trailing");
+    free(s);
+    s = ncm_plan_safe_name("");
+    CHECK_STR(s, "audio");
+    free(s);
+    s = ncm_plan_safe_name("CON");
+    CHECK_STR(s, "_CON");
+    free(s);
+    s = ncm_plan_safe_name("con.txt");
+    CHECK_STR(s, "_con.txt");
+    free(s);
+    char longtext[201];
+    memset(longtext, 'x', 200);
+    longtext[200] = 0;
+    s = ncm_plan_safe_name(longtext);
+    CHECK(s && strlen(s) == 120);
+    free(s);
+
+    /* 模板校验 */
+    ncm_plan_options opts;
+    ncm_plan_options_default(&opts);
+    CHECK(opts.layout == NCM_LAYOUT_CURRENT && opts.name_format == NCM_NAME_TITLE_ARTIST &&
+          opts.conflict == NCM_CONFLICT_RENAME);
+    opts.layout = NCM_LAYOUT_CUSTOM;
+    opts.template = "../{title}";
+    CHECK(ncm_plan_validate(&opts, err, sizeof(err)) != 0);
+    opts.template = "C:/{title}";
+    CHECK(ncm_plan_validate(&opts, err, sizeof(err)) != 0);
+    opts.template = "{unknown}/{title}";
+    CHECK(ncm_plan_validate(&opts, err, sizeof(err)) != 0);
+    opts.template = "{artist";
+    CHECK(ncm_plan_validate(&opts, err, sizeof(err)) != 0);
+    opts.template = "{artist}/{album}/{track} - {title}";
+    CHECK(ncm_plan_validate(&opts, err, sizeof(err)) == 0);
+    opts.template = "   ";
+    CHECK(ncm_plan_validate(&opts, err, sizeof(err)) != 0);
+    ncm_plan_options_default(&opts);
+
+    ncm_plan_meta meta;
+    memset(&meta, 0, sizeof(meta));
+    meta.song_id = 42;
+    meta.title = "测试歌曲";
+    meta.artist = "歌手甲 / 歌手乙";
+    meta.album = "测试专辑";
+    meta.album_artist = "歌手甲";
+    meta.track = 3;
+    meta.disc = 1;
+    meta.duration_ms = 1000;
+
+    ncm_plan_context ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.directory = L"C:\\out";
+    ctx.collection = "本地转换";
+    ctx.index = 2;
+    ctx.source = L"C:\\in\\歌曲.ncm";
+    ctx.input_root = L"C:\\in";
+
+    wchar_t *path = NULL;
+    CHECK(ncm_plan_path(&ctx, &meta, "", "flac", &opts, &path, err, sizeof(err)) == 0);
+    CHECK(path && wcscmp(path, L"C:\\out\\测试歌曲-歌手甲 _ 歌手乙.flac") == 0);
+    free(path);
+    path = NULL;
+
+    opts.name_format = NCM_NAME_TITLE;
+    CHECK(ncm_plan_path(&ctx, &meta, "", "flac", &opts, &path, err, sizeof(err)) == 0);
+    CHECK(path && wcscmp(path, L"C:\\out\\测试歌曲.flac") == 0);
+    free(path);
+    path = NULL;
+
+    opts.name_format = NCM_NAME_ARTIST_TITLE;
+    CHECK(ncm_plan_path(&ctx, &meta, "", "flac", &opts, &path, err, sizeof(err)) == 0);
+    CHECK(path && wcscmp(path, L"C:\\out\\歌手甲 _ 歌手乙-测试歌曲.flac") == 0);
+    free(path);
+    path = NULL;
+
+    opts.name_format = NCM_NAME_TITLE_ARTIST;
+    opts.layout = NCM_LAYOUT_ARTIST_ALBUM;
+    CHECK(ncm_plan_path(&ctx, &meta, "", "flac", &opts, &path, err, sizeof(err)) == 0);
+    CHECK(path && wcscmp(path, L"C:\\out\\歌手甲\\测试专辑\\测试歌曲-歌手甲 _ 歌手乙.flac") == 0);
+    free(path);
+    path = NULL;
+
+    opts.layout = NCM_LAYOUT_CUSTOM;
+    opts.template = "{artist}/{album}/{track} - {title}";
+    CHECK(ncm_plan_path(&ctx, &meta, "", "mp3", &opts, &path, err, sizeof(err)) == 0);
+    CHECK(path && wcscmp(path, L"C:\\out\\歌手甲 _ 歌手乙\\测试专辑\\03 - 测试歌曲.mp3") == 0);
+    free(path);
+    path = NULL;
+
+    opts.layout = NCM_LAYOUT_PLAYLIST;
+    CHECK(ncm_plan_path(&ctx, &meta, "", "mp3", &opts, &path, err, sizeof(err)) == 0);
+    CHECK(path && wcscmp(path, L"C:\\out\\本地转换\\02 - 歌手甲 _ 歌手乙 - 测试歌曲.mp3") == 0);
+    free(path);
+    path = NULL;
+
+    /* Source 布局 */
+    opts.layout = NCM_LAYOUT_SOURCE;
+    ncm_plan_context src_ctx = ctx;
+    src_ctx.source = L"C:\\in\\sub\\dir\\歌曲.ncm";
+    CHECK(ncm_plan_path(&src_ctx, &meta, "", "flac", &opts, &path, err, sizeof(err)) == 0);
+    CHECK(path && wcscmp(path, L"C:\\out\\sub\\dir\\测试歌曲-歌手甲 _ 歌手乙.flac") == 0);
+    free(path);
+    path = NULL;
+    src_ctx.source = L"C:\\other\\歌曲.ncm";
+    CHECK(ncm_plan_path(&src_ctx, &meta, "", "flac", &opts, &path, err, sizeof(err)) != 0);
+    CHECK(path == NULL);
+
+    /* 标题回退 */
+    opts.layout = NCM_LAYOUT_CURRENT;
+    ncm_plan_meta fallback = meta;
+    fallback.title = "   ";
+    fallback.song_id = 0;
+    CHECK(ncm_plan_path(&ctx, &fallback, "", "flac", &opts, &path, err, sizeof(err)) == 0);
+    CHECK(path && wcscmp(path, L"C:\\out\\audio-歌手甲 _ 歌手乙.flac") == 0);
+    free(path);
+    path = NULL;
+    fallback.song_id = 7;
+    fallback.artist = "";
+    CHECK(ncm_plan_path(&ctx, &fallback, "", "flac", &opts, &path, err, sizeof(err)) == 0);
+    CHECK(path && wcscmp(path, L"C:\\out\\7.flac") == 0);
+    free(path);
+    path = NULL;
+
+    /* 冲突命名与伴随文件 */
+    wchar_t *numbered = ncm_plan_numbered(L"C:\\out\\歌曲.flac", 0);
+    CHECK(numbered && wcscmp(numbered, L"C:\\out\\歌曲.flac") == 0);
+    free(numbered);
+    numbered = ncm_plan_numbered(L"C:\\out\\歌曲.flac", 1);
+    CHECK(numbered && wcscmp(numbered, L"C:\\out\\歌曲 (1).flac") == 0);
+    free(numbered);
+    wchar_t *comp = ncm_plan_companion(L"C:\\out\\歌曲.flac", ".lrc");
+    CHECK(comp && wcscmp(comp, L"C:\\out\\歌曲.lrc") == 0);
+    free(comp);
+
+    /* 提交 / 附加文件 / 歌单（临时目录） */
+    wchar_t dir[MAX_PATH];
+    wchar_t temp_root[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp_root);
+    _snwprintf(dir, MAX_PATH - 1, L"%sncm-oui-plan-%lu", temp_root, (unsigned long)GetCurrentProcessId());
+    dir[MAX_PATH - 1] = 0;
+    CreateDirectoryW(dir, NULL);
+    wchar_t base[MAX_PATH];
+    wchar_t tmp1[MAX_PATH], tmp2[MAX_PATH], tmp3[MAX_PATH];
+    _snwprintf(base, MAX_PATH - 1, L"%s\\out.flac", dir);
+    _snwprintf(tmp1, MAX_PATH - 1, L"%s\\tmp1.tmp", dir);
+    _snwprintf(tmp2, MAX_PATH - 1, L"%s\\tmp2.tmp", dir);
+    _snwprintf(tmp3, MAX_PATH - 1, L"%s\\tmp3.tmp", dir);
+
+    write_wide_bytes(tmp1, "AUDIO1", 6);
+    wchar_t *out = NULL;
+    int skipped = 0;
+    CHECK(ncm_plan_commit(tmp1, base, NCM_CONFLICT_RENAME, NULL, 0, &out, &skipped, NULL, NULL,
+                          err, sizeof(err)) == 0);
+    CHECK(out && wcscmp(out, base) == 0 && skipped == 0);
+    free(out);
+    out = NULL;
+    CHECK(wide_file_equals(base, "AUDIO1", 6));
+
+    /* 已存在 + Rename -> (1) */
+    write_wide_bytes(tmp2, "AUDIO2", 6);
+    CHECK(ncm_plan_commit(tmp2, base, NCM_CONFLICT_RENAME, NULL, 0, &out, &skipped, NULL, NULL,
+                          err, sizeof(err)) == 0);
+    CHECK(out != NULL);
+    if (out) {
+        CHECK(wide_file_equals(out, "AUDIO2", 6));
+        const wchar_t *name = out;
+        for (const wchar_t *p = out; *p; ++p) {
+            if (*p == L'\\') name = p + 1;
+        }
+        CHECK(wcscmp(name, L"out (1).flac") == 0);
+        free(out);
+        out = NULL;
+    }
+
+    /* 已存在 + Skip */
+    write_wide_bytes(tmp3, "AUDIO3", 6);
+    CHECK(ncm_plan_commit(tmp3, base, NCM_CONFLICT_SKIP, NULL, 0, &out, &skipped, NULL, NULL, err,
+                          sizeof(err)) == 0);
+    CHECK(out && wcscmp(out, base) == 0 && skipped == 1);
+    free(out);
+    out = NULL;
+    CHECK(wide_exists(tmp3));
+    CHECK(wide_file_equals(base, "AUDIO1", 6));
+
+    /* 已存在 + Overwrite */
+    CHECK(ncm_plan_commit(tmp3, base, NCM_CONFLICT_OVERWRITE, NULL, 0, &out, &skipped, NULL, NULL,
+                          err, sizeof(err)) == 0);
+    CHECK(out && wcscmp(out, base) == 0 && skipped == 0);
+    free(out);
+    out = NULL;
+    CHECK(!wide_exists(tmp3));
+    CHECK(wide_file_equals(base, "AUDIO3", 6));
+
+    /* 伴随文件冲突触发重命名 */
+    wchar_t song[MAX_PATH], song_lrc[MAX_PATH], tmp4[MAX_PATH], song1[MAX_PATH];
+    _snwprintf(song, MAX_PATH - 1, L"%s\\song.flac", dir);
+    _snwprintf(song_lrc, MAX_PATH - 1, L"%s\\song.lrc", dir);
+    _snwprintf(tmp4, MAX_PATH - 1, L"%s\\tmp4.tmp", dir);
+    _snwprintf(song1, MAX_PATH - 1, L"%s\\song (1).flac", dir);
+    write_wide_bytes(song_lrc, "OLD", 3);
+    write_wide_bytes(tmp4, "AUDIO4", 6);
+    const char *companions[] = {".lrc"};
+    CHECK(ncm_plan_commit(tmp4, song, NCM_CONFLICT_RENAME, companions, 1, &out, &skipped, NULL,
+                          NULL, err, sizeof(err)) == 0);
+    CHECK(out && wcscmp(out, song1) == 0);
+    free(out);
+    out = NULL;
+    CHECK(wide_file_equals(song1, "AUDIO4", 6));
+
+    /* 附加文件写入 */
+    wchar_t side[MAX_PATH];
+    _snwprintf(side, MAX_PATH - 1, L"%s\\side.lrc", dir);
+    CHECK(ncm_plan_write_additional(side, (const uint8_t *)"LRC:DATA", 8, NCM_CONFLICT_RENAME,
+                                    &out, err, sizeof(err)) == 0);
+    CHECK(out && wcscmp(out, side) == 0);
+    free(out);
+    out = NULL;
+    CHECK(wide_file_equals(side, "LRC:DATA", 8));
+    /* 相同内容再次写入视为成功 */
+    CHECK(ncm_plan_write_additional(side, (const uint8_t *)"LRC:DATA", 8, NCM_CONFLICT_RENAME,
+                                    &out, err, sizeof(err)) == 0);
+    free(out);
+    out = NULL;
+    /* 不同内容且不覆盖 -> 失败 */
+    CHECK(ncm_plan_write_additional(side, (const uint8_t *)"LRC:NEW!", 8, NCM_CONFLICT_RENAME,
+                                    &out, err, sizeof(err)) != 0);
+    CHECK(out == NULL);
+    CHECK(ncm_plan_write_additional(side, (const uint8_t *)"LRC:NEW!", 8, NCM_CONFLICT_OVERWRITE,
+                                    &out, err, sizeof(err)) == 0);
+    free(out);
+    out = NULL;
+    CHECK(wide_file_equals(side, "LRC:NEW!", 8));
+
+    /* M3U8 */
+    wchar_t m3u_song[MAX_PATH];
+    _snwprintf(m3u_song, MAX_PATH - 1, L"%s\\m3u_song.flac", dir);
+    write_wide_bytes(m3u_song, "X", 1);
+    ncm_playlist_entry entries[2];
+    memset(entries, 0, sizeof(entries));
+    entries[0].path = m3u_song;
+    entries[0].artist = "歌手A";
+    entries[0].title = "标题A";
+    entries[0].duration_ms = 1500;
+    wchar_t missing[MAX_PATH];
+    _snwprintf(missing, MAX_PATH - 1, L"%s\\missing.flac", dir);
+    entries[1].path = missing;
+    entries[1].artist = "B";
+    entries[1].title = "T";
+    entries[1].duration_ms = 0;
+    CHECK(ncm_plan_write_playlist(dir, "我的歌单", entries, 2, NCM_CONFLICT_RENAME, &out, err,
+                                  sizeof(err)) == 0);
+    CHECK(out != NULL);
+    if (out) {
+        size_t pl_len = 0;
+        uint8_t *pl = slurp_file(out, &pl_len);
+        const char *expect = "#EXTM3U\n#EXTINF:1,歌手A - 标题A\n./m3u_song.flac\n";
+        CHECK(pl && pl_len == strlen(expect) && memcmp(pl, expect, strlen(expect)) == 0);
+        free(pl);
+        free(out);
+        out = NULL;
+    }
+    /* 全部不可用 -> 不生成 */
+    CHECK(ncm_plan_write_playlist(dir, "空歌单", entries + 1, 1, NCM_CONFLICT_RENAME, &out, err,
+                                  sizeof(err)) == 0);
+    CHECK(out == NULL);
+
+    /* 空间检查与临时路径 */
+    CHECK(ncm_plan_check_space(dir, 0, 0, err, sizeof(err)) == 0);
+    CHECK(ncm_plan_check_space(dir, 1024 * 1024, 0, err, sizeof(err)) == 0);
+    CHECK(ncm_plan_check_space(dir, (uint64_t)-1 / 2, 1, err, sizeof(err)) != 0);
+    wchar_t *temp_name = ncm_plan_temp_path(dir, "pre-", ".tmp");
+    CHECK(temp_name && wcsstr(temp_name, L"pre-") != NULL && wcsstr(temp_name, L".tmp") != NULL);
+    free(temp_name);
+
+    /* 清理 */
+    DeleteFileW(base);
+    wchar_t out1[MAX_PATH];
+    _snwprintf(out1, MAX_PATH - 1, L"%s\\out (1).flac", dir);
+    DeleteFileW(out1);
+    DeleteFileW(tmp2);
+    DeleteFileW(tmp3);
+    DeleteFileW(song_lrc);
+    DeleteFileW(song1);
+    DeleteFileW(tmp4);
+    DeleteFileW(side);
+    DeleteFileW(m3u_song);
+    wchar_t pl_file[MAX_PATH];
+    _snwprintf(pl_file, MAX_PATH - 1, L"%s\\我的歌单.m3u8", dir);
+    DeleteFileW(pl_file);
+    RemoveDirectoryW(dir);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -862,6 +1190,8 @@ int main(void)
     test_ncm();
     printf("[test] tag\n");
     test_tag();
+    printf("[test] plan\n");
+    test_plan();
     printf("core tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

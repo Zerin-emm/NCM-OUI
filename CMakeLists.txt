@@ -23,6 +23,7 @@ add_library(ncm_oui_core STATIC
     core/crypto/ncm_crypto.c
     core/ncm/ncm.c
     core/tag/ncm_tag.c
+    core/plan/ncm_plan.c
 )
 set_property(TARGET ncm_oui_core PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
 target_include_directories(ncm_oui_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core)
