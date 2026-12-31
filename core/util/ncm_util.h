@@ -27,4 +27,15 @@ char *ncm_strdup(const char *text);
 wchar_t *ncm_utf8_to_wide(const char *utf8);
 char *ncm_wide_to_utf8(const wchar_t *wide);
 
+/* 警告消息列表（UTF-8 字符串，供转换结果返回给前端） */
+typedef struct ncm_warnings {
+    char **items;
+    size_t count;
+    size_t cap;
+} ncm_warnings;
+
+void ncm_warnings_init(ncm_warnings *warnings);
+void ncm_warnings_free(ncm_warnings *warnings);
+int ncm_warnings_push(ncm_warnings *warnings, const char *fmt, ...);
+
 #endif /* NCM_UTIL_H */

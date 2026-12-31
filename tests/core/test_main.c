@@ -14,6 +14,7 @@
 
 #include "../../core/crypto/ncm_crypto.h"
 #include "../../core/json/ncm_json.h"
+#include "../../core/lyrics/ncm_lyrics.h"
 #include "../../core/ncm/ncm.h"
 #include "../../core/plan/ncm_plan.h"
 #include "../../core/tag/ncm_tag.h"
@@ -1179,6 +1180,163 @@ static void test_plan(void)
     RemoveDirectoryW(dir);
 }
 
+/* ---------------- 歌词测试 ---------------- */
+
+static void test_lyrics(void)
+{
+    uint64_t ms = 0;
+    CHECK(ncm_lyrics_parse_timestamp("00:07.351", &ms) && ms == 7351);
+    CHECK(ncm_lyrics_parse_timestamp("01:02:5", &ms) && ms == 62500);
+    CHECK(ncm_lyrics_parse_timestamp("1:05", &ms) && ms == 65000);
+    CHECK(!ncm_lyrics_parse_timestamp("00:60.000", &ms));
+    CHECK(!ncm_lyrics_parse_timestamp("00:7.000", &ms));
+    CHECK(!ncm_lyrics_parse_timestamp("00:07.1234", &ms));
+    CHECK(!ncm_lyrics_parse_timestamp("1000:00", &ms));
+
+    /* 信用行 + offset + 时间轴合并 */
+    ncm_lyrics l;
+    ncm_lyrics_init(&l);
+    CHECK(l.state == NCM_LYRICS_UNAVAILABLE);
+    free(l.original);
+    free(l.translated);
+    free(l.romanized);
+    l.state = NCM_LYRICS_AVAILABLE;
+    l.original = ncm_strdup(
+        "{\"t\":1000,\"c\":[{\"tx\":\"作词: \"},{\"tx\":\"无\"}]}\n[offset:500]\n[00:07.351]hello\n"
+        "[00:08.00][00:09.500]repeat\nplain line\n");
+    l.translated = ncm_strdup("");
+    l.romanized = ncm_strdup("");
+    char *out = ncm_lyrics_content(&l, 0, 0);
+    CHECK_STR(out, "plain line\n[00:00.500]作词: 无\n[00:06.851]hello\n[00:07.500]repeat\n[00:09.000]repeat\n");
+    free(out);
+    ncm_lyrics_free(&l);
+
+    /* 译文与音译合并 */
+    ncm_lyrics m;
+    ncm_lyrics_init(&m);
+    free(m.original);
+    free(m.translated);
+    free(m.romanized);
+    m.state = NCM_LYRICS_AVAILABLE;
+    m.original = ncm_strdup("[00:01.000]あ\n");
+    m.translated = ncm_strdup("[00:01.000]啊\n");
+    m.romanized = ncm_strdup("[00:01.000]a\n");
+    out = ncm_lyrics_content(&m, 0, 0);
+    CHECK_STR(out, "[00:01.000]あ\n");
+    free(out);
+    out = ncm_lyrics_content(&m, 1, 1);
+    CHECK_STR(out, "[00:01.000]あ\n[00:01.000]啊\n[00:01.000]a\n");
+    free(out);
+    ncm_lyrics_free(&m);
+
+    /* 非法时间戳保留为无时间行；空白本地歌词视为不可用 */
+    ncm_lyrics bad;
+    ncm_lyrics_init(&bad);
+    free(bad.original);
+    free(bad.translated);
+    free(bad.romanized);
+    bad.state = NCM_LYRICS_AVAILABLE;
+    bad.original = ncm_strdup("[00:60.00]bad\n");
+    bad.translated = ncm_strdup("");
+    bad.romanized = ncm_strdup("");
+    out = ncm_lyrics_content(&bad, 0, 0);
+    CHECK_STR(out, "[00:60.00]bad\n");
+    free(out);
+    ncm_lyrics_from_local(&bad, "   \n");
+    CHECK(bad.state == NCM_LYRICS_UNAVAILABLE);
+    out = ncm_lyrics_content(&bad, 1, 1);
+    CHECK_STR(out, "");
+    free(out);
+    ncm_lyrics_free(&bad);
+
+    /* 本地 .lrc：UTF-8 与 UTF-16LE BOM */
+    wchar_t dir[MAX_PATH];
+    wchar_t temp_root[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp_root);
+    _snwprintf(dir, MAX_PATH - 1, L"%sncm-oui-lyrics-%lu", temp_root, (unsigned long)GetCurrentProcessId());
+    dir[MAX_PATH - 1] = 0;
+    CreateDirectoryW(dir, NULL);
+    wchar_t ncm_path[MAX_PATH], lrc_path[MAX_PATH];
+    _snwprintf(ncm_path, MAX_PATH - 1, L"%s\\song.ncm", dir);
+    _snwprintf(lrc_path, MAX_PATH - 1, L"%s\\song.lrc", dir);
+    ncm_path[MAX_PATH - 1] = 0;
+    lrc_path[MAX_PATH - 1] = 0;
+
+    const char *utf8_lrc = "[00:01.000]本地歌词\n";
+    write_wide_bytes(lrc_path, utf8_lrc, strlen(utf8_lrc));
+    ncm_lyrics_options opt;
+    memset(&opt, 0, sizeof(opt));
+    opt.save_lyrics = 1;
+    ncm_warnings warnings;
+    ncm_warnings_init(&warnings);
+    out = ncm_lyrics_resolve(ncm_path, 0, &opt, &warnings);
+    CHECK_STR(out, "[00:01.000]本地歌词\n");
+    CHECK(warnings.count == 0);
+    free(out);
+    ncm_warnings_free(&warnings);
+
+    {
+        wchar_t wide_text[] = L"[00:02.000]测试\n";
+        size_t text_len = wcslen(wide_text);
+        uint8_t *buf = (uint8_t *)malloc(2 + text_len * 2);
+        buf[0] = 0xFF;
+        buf[1] = 0xFE;
+        for (size_t i = 0; i < text_len; ++i) {
+            buf[2 + i * 2] = (uint8_t)(wide_text[i] & 0xFF);
+            buf[2 + i * 2 + 1] = (uint8_t)((wide_text[i] >> 8) & 0xFF);
+        }
+        write_wide_bytes(lrc_path, buf, 2 + text_len * 2);
+        free(buf);
+        ncm_warnings_init(&warnings);
+        out = ncm_lyrics_resolve(ncm_path, 0, &opt, &warnings);
+        CHECK_STR(out, "[00:02.000]测试\n");
+        CHECK(warnings.count == 0);
+        free(out);
+        ncm_warnings_free(&warnings);
+    }
+
+    /* 本地存在 + 请求译文 + 无歌曲 ID：保留原词并提示未提供译文 */
+    write_wide_bytes(lrc_path, utf8_lrc, strlen(utf8_lrc));
+    memset(&opt, 0, sizeof(opt));
+    opt.embed_lyrics = 1;
+    opt.translation = 1;
+    ncm_warnings_init(&warnings);
+    out = ncm_lyrics_resolve(ncm_path, 0, &opt, &warnings);
+    CHECK_STR(out, "[00:01.000]本地歌词\n");
+    CHECK(warnings.count == 1 && strstr(warnings.items[0], "此歌曲未提供译文") != NULL);
+    free(out);
+    ncm_warnings_free(&warnings);
+
+    /* 无本地且无歌曲 ID */
+    DeleteFileW(lrc_path);
+    ncm_warnings_init(&warnings);
+    out = ncm_lyrics_resolve(ncm_path, 0, &opt, &warnings);
+    CHECK_STR(out, "");
+    CHECK(warnings.count == 1 && strstr(warnings.items[0], "缺少歌曲 ID") != NULL);
+    free(out);
+    ncm_warnings_free(&warnings);
+    RemoveDirectoryW(dir);
+
+    /* 可选联网测试（设置环境变量 NCM_TEST_LIVE=1 时运行） */
+    const char *live = getenv("NCM_TEST_LIVE");
+    if (live && strcmp(live, "1") == 0) {
+        ncm_lyrics remote;
+        char err[256] = {0};
+        int rc = ncm_lyrics_fetch_remote(1901371647ull, &remote, err, sizeof(err));
+        CHECK(rc == 0);
+        if (rc == 0) {
+            CHECK(remote.state == NCM_LYRICS_AVAILABLE);
+            CHECK(remote.original && strstr(remote.original, "都 是勇敢的") != NULL);
+            char *content = ncm_lyrics_content(&remote, 0, 0);
+            CHECK(content && strstr(content, "[00:22.290]都 是勇敢的") != NULL);
+            free(content);
+            ncm_lyrics_free(&remote);
+        } else {
+            printf("live fetch failed: %s\n", err);
+        }
+    }
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1192,6 +1350,8 @@ int main(void)
     test_tag();
     printf("[test] plan\n");
     test_plan();
+    printf("[test] lyrics\n");
+    test_lyrics();
     printf("core tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

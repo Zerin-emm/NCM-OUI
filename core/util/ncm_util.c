@@ -143,3 +143,53 @@ char *ncm_wide_to_utf8(const wchar_t *wide)
     }
     return utf8;
 }
+
+void ncm_warnings_init(ncm_warnings *warnings)
+{
+    warnings->items = NULL;
+    warnings->count = 0;
+    warnings->cap = 0;
+}
+
+void ncm_warnings_free(ncm_warnings *warnings)
+{
+    for (size_t i = 0; i < warnings->count; ++i) free(warnings->items[i]);
+    free(warnings->items);
+    warnings->items = NULL;
+    warnings->count = 0;
+    warnings->cap = 0;
+}
+
+int ncm_warnings_push(ncm_warnings *warnings, const char *fmt, ...)
+{
+    if (!warnings) return 0;
+    va_list args;
+    va_start(args, fmt);
+    va_list copy;
+    va_copy(copy, args);
+    int need = vsnprintf(NULL, 0, fmt, copy);
+    va_end(copy);
+    if (need < 0) {
+        va_end(args);
+        return -1;
+    }
+    char *text = (char *)malloc((size_t)need + 1);
+    if (!text) {
+        va_end(args);
+        return -1;
+    }
+    vsnprintf(text, (size_t)need + 1, fmt, args);
+    va_end(args);
+    if (warnings->count == warnings->cap) {
+        size_t cap = warnings->cap ? warnings->cap * 2 : 8;
+        char **next = (char **)realloc(warnings->items, cap * sizeof(char *));
+        if (!next) {
+            free(text);
+            return -1;
+        }
+        warnings->items = next;
+        warnings->cap = cap;
+    }
+    warnings->items[warnings->count++] = text;
+    return 0;
+}
