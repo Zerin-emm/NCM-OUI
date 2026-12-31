@@ -15,6 +15,7 @@
 #include "../../core/crypto/ncm_crypto.h"
 #include "../../core/json/ncm_json.h"
 #include "../../core/ncm/ncm.h"
+#include "../../core/tag/ncm_tag.h"
 #include "../../core/util/ncm_util.h"
 
 static int g_checks;
@@ -334,6 +335,522 @@ static void test_ncm(void)
     ncm_buf_free(&cover);
 }
 
+/* ---------------- 标签写入测试 ---------------- */
+
+static uint8_t *slurp_file(const wchar_t *path, size_t *out_len)
+{
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    LARGE_INTEGER size;
+    GetFileSizeEx(h, &size);
+    size_t len = (size_t)size.QuadPart;
+    uint8_t *data = (uint8_t *)malloc(len + 1);
+    DWORD read = 0;
+    ReadFile(h, data, (DWORD)len, &read, NULL);
+    CloseHandle(h);
+    *out_len = (size_t)read;
+    return data;
+}
+
+static int bytes_contains(const uint8_t *hay, size_t hlen, const void *needle, size_t nlen)
+{
+    if (nlen == 0) return 1;
+    if (hlen < nlen) return 0;
+    for (size_t i = 0; i + nlen <= hlen; ++i) {
+        if (memcmp(hay + i, needle, nlen) == 0) return 1;
+    }
+    return 0;
+}
+
+static int bytes_suffix(const uint8_t *data, size_t len, const void *suffix, size_t slen)
+{
+    if (len < slen) return 0;
+    return memcmp(data + len - slen, suffix, slen) == 0;
+}
+
+static uint32_t t_be32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+static uint32_t t_le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint32_t t_syncsafe(const uint8_t *p)
+{
+    return ((uint32_t)(p[0] & 0x7F) << 21) | ((uint32_t)(p[1] & 0x7F) << 14) |
+           ((uint32_t)(p[2] & 0x7F) << 7) | (uint32_t)(p[3] & 0x7F);
+}
+
+static int flac_test_block(const uint8_t *file, size_t len, int want, const uint8_t **out,
+                           size_t *out_len)
+{
+    if (len < 4 || memcmp(file, "fLaC", 4) != 0) return 0;
+    size_t pos = 4;
+    while (pos + 4 <= len) {
+        uint8_t header = file[pos];
+        uint32_t blen = ((uint32_t)file[pos + 1] << 16) | ((uint32_t)file[pos + 2] << 8) |
+                        file[pos + 3];
+        pos += 4;
+        if (pos + blen > len) return 0;
+        if ((header & 0x7F) == want) {
+            *out = file + pos;
+            *out_len = blen;
+            return 1;
+        }
+        pos += blen;
+        if (header & 0x80) break;
+    }
+    return 0;
+}
+
+static int id3_test_frame(const uint8_t *tag, size_t tag_len, const char *id, const uint8_t **out,
+                          size_t *out_len)
+{
+    if (tag_len < 10 || memcmp(tag, "ID3", 3) != 0) return 0;
+    int ver = tag[3];
+    uint32_t size = t_syncsafe(tag + 6);
+    size_t pos = 10;
+    size_t end = 10 + (size_t)size;
+    if (end > tag_len) end = tag_len;
+    while (pos + 10 <= end) {
+        if (tag[pos] == 0) break;
+        uint32_t fsize = (ver == 4) ? t_syncsafe(tag + pos + 4) : t_be32(tag + pos + 4);
+        pos += 10;
+        if (fsize == 0 || pos + fsize > end) break;
+        if (memcmp(tag + pos - 10, id, 4) == 0) {
+            *out = tag + pos;
+            *out_len = fsize;
+            return 1;
+        }
+        pos += fsize;
+    }
+    return 0;
+}
+
+static char *id3_test_decode_text(const uint8_t *payload, size_t len)
+{
+    if (len < 1) return NULL;
+    int enc = payload[0];
+    if (enc == 3 || enc == 0) {
+        size_t n = 0;
+        while (n < len - 1 && payload[1 + n] != 0) n++;
+        char *s = (char *)malloc(n + 1);
+        memcpy(s, payload + 1, n);
+        s[n] = 0;
+        return s;
+    }
+    if (enc == 1) {
+        const uint8_t *p = payload + 1;
+        size_t n = len - 1;
+        if (n >= 2 && p[0] == 0xFF && p[1] == 0xFE) {
+            p += 2;
+            n -= 2;
+        }
+        size_t chars = n / 2;
+        wchar_t *wide = (wchar_t *)malloc((chars + 1) * sizeof(wchar_t));
+        for (size_t i = 0; i < chars; ++i) {
+            unsigned ch = (unsigned)p[i * 2] | ((unsigned)p[i * 2 + 1] << 8);
+            if (ch == 0) {
+                chars = i;
+                break;
+            }
+            wide[i] = (wchar_t)ch;
+        }
+        wide[chars] = 0;
+        int need = WideCharToMultiByte(CP_UTF8, 0, wide, -1, NULL, 0, NULL, NULL);
+        char *s = (char *)malloc((size_t)(need > 0 ? need : 1));
+        if (need > 0) WideCharToMultiByte(CP_UTF8, 0, wide, -1, s, need, NULL, NULL);
+        else s[0] = 0;
+        free(wide);
+        return s;
+    }
+    return NULL;
+}
+
+static void append_id3_test_frame(ncm_buf *out, const char *id, const uint8_t *payload,
+                                  size_t len)
+{
+    uint8_t header[10];
+    memcpy(header, id, 4);
+    header[4] = (uint8_t)((len >> 21) & 0x7F);
+    header[5] = (uint8_t)((len >> 14) & 0x7F);
+    header[6] = (uint8_t)((len >> 7) & 0x7F);
+    header[7] = (uint8_t)(len & 0x7F);
+    header[8] = 0;
+    header[9] = 0;
+    ncm_buf_append(out, header, 10);
+    ncm_buf_append(out, payload, len);
+}
+
+static ncm_buf wrap_id3v24(const ncm_buf *frames)
+{
+    ncm_buf out;
+    ncm_buf_init(&out);
+    uint8_t header[10] = {'I', 'D', '3', 4, 0, 0, 0, 0, 0, 0};
+    size_t len = frames->len;
+    header[6] = (uint8_t)((len >> 21) & 0x7F);
+    header[7] = (uint8_t)((len >> 14) & 0x7F);
+    header[8] = (uint8_t)((len >> 7) & 0x7F);
+    header[9] = (uint8_t)(len & 0x7F);
+    ncm_buf_append(&out, header, 10);
+    ncm_buf_append(&out, frames->data, frames->len);
+    return out;
+}
+
+static void test_tag(void)
+{
+    wchar_t path[MAX_PATH];
+    temp_path(L"tag", path, MAX_PATH);
+    const uint8_t cover[] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4, 5, 6, 7, 8};
+    const char *lyrics = "[00:01.00]第一句\n[00:02.00]第二句";
+    const char *flac_audio = "FLAC_AUDIO_PAYLOAD_0123456789";
+    ncm_tag_fields fields;
+    ncm_tag_options opt;
+    char err[256] = {0};
+
+    /* ---------- FLAC ---------- */
+    {
+        ncm_buf flac;
+        ncm_buf_init(&flac);
+        ncm_buf_append(&flac, "fLaC", 4);
+        const uint8_t si_header[4] = {0x00, 0x00, 0x00, 34};
+        ncm_buf_append(&flac, si_header, 4);
+        uint8_t si[34];
+        for (int i = 0; i < 34; ++i) si[i] = (uint8_t)(0x10 + i);
+        ncm_buf_append(&flac, si, 34);
+        const uint8_t pad_header[4] = {0x81, 0x00, 0x00, 0x08};
+        ncm_buf_append(&flac, pad_header, 4);
+        uint8_t pad[8] = {0};
+        ncm_buf_append(&flac, pad, 8);
+        ncm_buf_append(&flac, flac_audio, strlen(flac_audio));
+        write_file_bytes(path, flac.data, flac.len);
+        ncm_buf_free(&flac);
+
+        memset(&fields, 0, sizeof(fields));
+        fields.title = "测试标题";
+        fields.artist = "歌手A";
+        fields.album = "专辑A";
+        fields.album_artist = "专辑歌手";
+        fields.year = "2024";
+        fields.track = 3;
+        fields.disc = 1;
+        fields.lyrics = lyrics;
+        memset(&opt, 0, sizeof(opt));
+        opt.write_text = 1;
+        opt.write_cover = 1;
+        opt.write_lyrics = 1;
+        opt.cover = cover;
+        opt.cover_len = sizeof(cover);
+        opt.cover_mime = "image/png";
+        CHECK(ncm_tag_write(path, "flac", &fields, &opt, err, sizeof(err)) == NCM_TAG_OK);
+
+        size_t len = 0;
+        uint8_t *data = slurp_file(path, &len);
+        CHECK(data && len > 4 && memcmp(data, "fLaC", 4) == 0);
+        const uint8_t *vc = NULL;
+        size_t vc_len = 0;
+        CHECK(flac_test_block(data, len, 4, &vc, &vc_len));
+        if (vc) {
+            CHECK(bytes_contains(vc, vc_len, "TITLE=测试标题", strlen("TITLE=测试标题")));
+            CHECK(bytes_contains(vc, vc_len, "ARTIST=歌手A", strlen("ARTIST=歌手A")));
+            CHECK(bytes_contains(vc, vc_len, "ALBUM=专辑A", strlen("ALBUM=专辑A")));
+            CHECK(bytes_contains(vc, vc_len, "ALBUMARTIST=专辑歌手", strlen("ALBUMARTIST=专辑歌手")));
+            CHECK(bytes_contains(vc, vc_len, "TRACKNUMBER=3", 13));
+            CHECK(bytes_contains(vc, vc_len, "DISCNUMBER=1", 12));
+            CHECK(bytes_contains(vc, vc_len, "DATE=2024", 9));
+            CHECK(bytes_contains(vc, vc_len, "LYRICS=[00:01.00]第一句\n[00:02.00]第二句",
+                                 strlen("LYRICS=[00:01.00]第一句\n[00:02.00]第二句")));
+        }
+        const uint8_t *si_out = NULL;
+        size_t si_len = 0;
+        CHECK(flac_test_block(data, len, 0, &si_out, &si_len));
+        if (si_out && si_len == 34) {
+            uint8_t expect_si[34];
+            for (int i = 0; i < 34; ++i) expect_si[i] = (uint8_t)(0x10 + i);
+            CHECK(memcmp(si_out, expect_si, 34) == 0);
+        }
+        const uint8_t *pic = NULL;
+        size_t pic_len = 0;
+        CHECK(flac_test_block(data, len, 6, &pic, &pic_len));
+        if (pic && pic_len >= 8) {
+            CHECK(t_be32(pic) == 3);
+            CHECK(bytes_contains(pic, pic_len, cover, sizeof(cover)));
+        }
+        CHECK(bytes_suffix(data, len, flac_audio, strlen(flac_audio)));
+        free(data);
+
+        /* replace_existing=false：已有标题不被覆盖，新字段仍写入 */
+        fields.title = "新标题";
+        fields.artist = "";
+        opt.write_cover = 0;
+        opt.write_lyrics = 0;
+        opt.replace_existing = 0;
+        CHECK(ncm_tag_write(path, "flac", &fields, &opt, err, sizeof(err)) == NCM_TAG_OK);
+        data = slurp_file(path, &len);
+        vc = NULL;
+        CHECK(data && flac_test_block(data, len, 4, &vc, &vc_len));
+        if (vc) {
+            CHECK(bytes_contains(vc, vc_len, "TITLE=测试标题", strlen("TITLE=测试标题")));
+            CHECK(!bytes_contains(vc, vc_len, "新标题", strlen("新标题")));
+            CHECK(bytes_contains(vc, vc_len, "ARTIST=歌手A", strlen("ARTIST=歌手A")));
+        }
+        free(data);
+
+        /* replace_existing=true：标题被覆盖 */
+        opt.replace_existing = 1;
+        CHECK(ncm_tag_write(path, "flac", &fields, &opt, err, sizeof(err)) == NCM_TAG_OK);
+        data = slurp_file(path, &len);
+        vc = NULL;
+        CHECK(data && flac_test_block(data, len, 4, &vc, &vc_len));
+        if (vc) {
+            CHECK(bytes_contains(vc, vc_len, "TITLE=新标题", strlen("TITLE=新标题")));
+            CHECK(!bytes_contains(vc, vc_len, "测试标题", strlen("测试标题")));
+        }
+        free(data);
+        DeleteFileW(path);
+    }
+
+    /* ---------- MP3（已有 ID3v2.4 标签） ---------- */
+    {
+        const uint8_t mp3_audio[] = {0xFF, 0xFB, 0x90, 0x00, 'A', 'U', 'D', 'I', 'O', '!', '!'};
+        ncm_buf frames;
+        ncm_buf_init(&frames);
+        const uint8_t old_title[] = {0x03, 'O', 'l', 'd', 'T', 'i', 't', 'l', 'e'};
+        append_id3_test_frame(&frames, "TIT2", old_title, sizeof(old_title));
+        const uint8_t old_album[] = {0x03, 'O', 'l', 'd', 'A', 'l', 'b', 'u', 'm'};
+        append_id3_test_frame(&frames, "TALB", old_album, sizeof(old_album));
+        const uint8_t txxx[] = {0x00, 'X', '=', '1'};
+        append_id3_test_frame(&frames, "TXXX", txxx, sizeof(txxx));
+        ncm_buf tag = wrap_id3v24(&frames);
+        ncm_buf mp3;
+        ncm_buf_init(&mp3);
+        ncm_buf_append(&mp3, tag.data, tag.len);
+        ncm_buf_append(&mp3, mp3_audio, sizeof(mp3_audio));
+        write_file_bytes(path, mp3.data, mp3.len);
+        ncm_buf_free(&frames);
+        ncm_buf_free(&tag);
+        ncm_buf_free(&mp3);
+
+        memset(&fields, 0, sizeof(fields));
+        fields.title = "新标题";
+        fields.artist = "歌手";
+        fields.album = "新专辑";
+        fields.year = "2021";
+        fields.track = 5;
+        fields.disc = 2;
+        fields.lyrics = lyrics;
+        memset(&opt, 0, sizeof(opt));
+        opt.write_text = 1;
+        opt.write_cover = 1;
+        opt.write_lyrics = 1;
+        opt.cover = cover;
+        opt.cover_len = sizeof(cover);
+        opt.cover_mime = "image/png";
+        CHECK(ncm_tag_write(path, "mp3", &fields, &opt, err, sizeof(err)) == NCM_TAG_OK);
+
+        size_t len = 0;
+        uint8_t *data = slurp_file(path, &len);
+        CHECK(data && len > 10 && memcmp(data, "ID3", 3) == 0 && data[3] == 4);
+        const uint8_t *frame = NULL;
+        size_t frame_len = 0;
+        CHECK(id3_test_frame(data, len, "TIT2", &frame, &frame_len));
+        if (frame) {
+            char *text = id3_test_decode_text(frame, frame_len);
+            CHECK_STR(text, "OldTitle"); /* replace_existing=false 保留已有 */
+            free(text);
+        }
+        CHECK(id3_test_frame(data, len, "TPE1", &frame, &frame_len));
+        if (frame) {
+            char *text = id3_test_decode_text(frame, frame_len);
+            CHECK_STR(text, "歌手");
+            free(text);
+        }
+        CHECK(id3_test_frame(data, len, "TALB", &frame, &frame_len));
+        if (frame) {
+            char *text = id3_test_decode_text(frame, frame_len);
+            CHECK_STR(text, "OldAlbum");
+            free(text);
+        }
+        CHECK(id3_test_frame(data, len, "TRCK", &frame, &frame_len));
+        if (frame) {
+            char *text = id3_test_decode_text(frame, frame_len);
+            CHECK_STR(text, "5");
+            free(text);
+        }
+        CHECK(id3_test_frame(data, len, "TPOS", &frame, &frame_len));
+        if (frame) {
+            char *text = id3_test_decode_text(frame, frame_len);
+            CHECK_STR(text, "2");
+            free(text);
+        }
+        CHECK(id3_test_frame(data, len, "TDRC", &frame, &frame_len));
+        if (frame) {
+            char *text = id3_test_decode_text(frame, frame_len);
+            CHECK_STR(text, "2021");
+            free(text);
+        }
+        CHECK(id3_test_frame(data, len, "USLT", &frame, &frame_len));
+        if (frame) {
+            CHECK(bytes_contains(frame, frame_len, "第一句", strlen("第一句")));
+        }
+        CHECK(id3_test_frame(data, len, "APIC", &frame, &frame_len));
+        if (frame) {
+            CHECK(bytes_contains(frame, frame_len, cover, sizeof(cover)));
+        }
+        CHECK(id3_test_frame(data, len, "TXXX", &frame, &frame_len));
+        if (frame) {
+            CHECK(bytes_contains(frame, frame_len, "X=1", 3));
+        }
+        CHECK(bytes_suffix(data, len, mp3_audio, sizeof(mp3_audio)));
+        free(data);
+
+        /* replace_existing=true 覆盖标题，未知帧保留 */
+        memset(&fields, 0, sizeof(fields));
+        fields.title = "新标题2";
+        fields.artist = "";
+        opt.write_cover = 0;
+        opt.write_lyrics = 0;
+        opt.replace_existing = 1;
+        CHECK(ncm_tag_write(path, "mp3", &fields, &opt, err, sizeof(err)) == NCM_TAG_OK);
+        data = slurp_file(path, &len);
+        CHECK(data && id3_test_frame(data, len, "TIT2", &frame, &frame_len));
+        if (frame) {
+            char *text = id3_test_decode_text(frame, frame_len);
+            CHECK_STR(text, "新标题2");
+            free(text);
+        }
+        CHECK(data && id3_test_frame(data, len, "TXXX", &frame, &frame_len));
+        CHECK(data && id3_test_frame(data, len, "TPE1", &frame, &frame_len));
+        if (frame) {
+            char *text = id3_test_decode_text(frame, frame_len);
+            CHECK_STR(text, "歌手");
+            free(text);
+        }
+        free(data);
+        DeleteFileW(path);
+    }
+
+    /* ---------- WAV ---------- */
+    {
+        ncm_buf wav;
+        ncm_buf_init(&wav);
+        ncm_buf_append(&wav, "RIFF", 4);
+        uint8_t zero4[4] = {0, 0, 0, 0};
+        ncm_buf_append(&wav, zero4, 4);
+        ncm_buf_append(&wav, "WAVE", 4);
+        ncm_buf_append(&wav, "fmt ", 4);
+        uint8_t fmt_size[4] = {16, 0, 0, 0};
+        ncm_buf_append(&wav, fmt_size, 4);
+        uint8_t fmt[16] = {0};
+        ncm_buf_append(&wav, fmt, 16);
+        ncm_buf_append(&wav, "data", 4);
+        uint8_t data_size[4] = {8, 0, 0, 0};
+        ncm_buf_append(&wav, data_size, 4);
+        const uint8_t pcm[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+        ncm_buf_append(&wav, pcm, 8);
+        write_file_bytes(path, wav.data, wav.len);
+        ncm_buf_free(&wav);
+
+        memset(&fields, 0, sizeof(fields));
+        fields.title = "测试标题";
+        fields.lyrics = lyrics;
+        memset(&opt, 0, sizeof(opt));
+        opt.write_text = 1;
+        opt.write_lyrics = 1;
+        opt.write_cover = 1;
+        opt.cover = cover;
+        opt.cover_len = sizeof(cover);
+        opt.cover_mime = "image/png";
+        CHECK(ncm_tag_write(path, "wav", &fields, &opt, err, sizeof(err)) == NCM_TAG_OK);
+        size_t len = 0;
+        uint8_t *file = slurp_file(path, &len);
+        CHECK(file && len > 12 && memcmp(file, "RIFF", 4) == 0 &&
+              memcmp(file + 8, "WAVE", 4) == 0);
+        CHECK(file && bytes_contains(file, len, pcm, sizeof(pcm)));
+        /* 定位 "ID3 " chunk */
+        const uint8_t *tag = NULL;
+        size_t tag_len = 0;
+        if (file) {
+            size_t pos = 12;
+            while (pos + 8 <= len) {
+                uint32_t csize = t_le32(file + pos + 4);
+                if (memcmp(file + pos, "ID3 ", 4) == 0) {
+                    tag = file + pos + 8;
+                    tag_len = csize;
+                    break;
+                }
+                pos += 8 + (size_t)csize + (csize & 1 ? 1 : 0);
+            }
+        }
+        CHECK(tag != NULL);
+        const uint8_t *frame = NULL;
+        size_t frame_len = 0;
+        CHECK(tag && id3_test_frame(tag, tag_len, "TIT2", &frame, &frame_len));
+        if (frame) {
+            char *text = id3_test_decode_text(frame, frame_len);
+            CHECK_STR(text, "测试标题");
+            free(text);
+        }
+        CHECK(tag && id3_test_frame(tag, tag_len, "APIC", &frame, &frame_len));
+        if (frame) CHECK(bytes_contains(frame, frame_len, cover, sizeof(cover)));
+        free(file);
+
+        /* 二次写入 replace_existing=false：旧字段保留 */
+        memset(&fields, 0, sizeof(fields));
+        fields.title = "WAV新标题";
+        fields.artist = "歌手W";
+        opt.write_cover = 0;
+        opt.write_lyrics = 0;
+        opt.replace_existing = 0;
+        CHECK(ncm_tag_write(path, "wav", &fields, &opt, err, sizeof(err)) == NCM_TAG_OK);
+        file = slurp_file(path, &len);
+        tag = NULL;
+        tag_len = 0;
+        if (file) {
+            size_t pos = 12;
+            while (pos + 8 <= len) {
+                uint32_t csize = t_le32(file + pos + 4);
+                if (memcmp(file + pos, "ID3 ", 4) == 0) {
+                    tag = file + pos + 8;
+                    tag_len = csize;
+                    break;
+                }
+                pos += 8 + (size_t)csize + (csize & 1 ? 1 : 0);
+            }
+        }
+        frame = NULL;
+        CHECK(tag && id3_test_frame(tag, tag_len, "TIT2", &frame, &frame_len));
+        if (frame) {
+            char *text = id3_test_decode_text(frame, frame_len);
+            CHECK_STR(text, "测试标题");
+            free(text);
+        }
+        frame = NULL;
+        CHECK(tag && id3_test_frame(tag, tag_len, "TPE1", &frame, &frame_len));
+        if (frame) {
+            char *text = id3_test_decode_text(frame, frame_len);
+            CHECK_STR(text, "歌手W");
+            free(text);
+        }
+        free(file);
+        DeleteFileW(path);
+    }
+
+    /* 不支持的格式 */
+    memset(&fields, 0, sizeof(fields));
+    fields.title = "x";
+    memset(&opt, 0, sizeof(opt));
+    opt.write_text = 1;
+    CHECK(ncm_tag_write(path, "m4a", &fields, &opt, err, sizeof(err)) ==
+          NCM_TAG_UNSUPPORTED_FORMAT);
+    CHECK(ncm_tag_write(path, "ogg", &fields, &opt, err, sizeof(err)) ==
+          NCM_TAG_UNSUPPORTED_FORMAT);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -343,6 +860,8 @@ int main(void)
     test_json();
     printf("[test] ncm\n");
     test_ncm();
+    printf("[test] tag\n");
+    test_tag();
     printf("core tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
