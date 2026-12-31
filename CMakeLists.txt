@@ -27,10 +27,12 @@ add_library(ncm_oui_core STATIC
     core/net/ncm_http.c
     core/lyrics/ncm_lyrics.c
     core/probe/ncm_probe.c
+    core/update/ncm_update.c
 )
 set_property(TARGET ncm_oui_core PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
 target_include_directories(ncm_oui_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core)
 target_link_libraries(ncm_oui_core PUBLIC winhttp shell32)
+target_compile_definitions(ncm_oui_core PRIVATE NCM_CURRENT_VERSION="${PROJECT_VERSION}")
 
 # ---------------- 测试 ----------------
 add_executable(ncm_core_tests tests/core/test_main.c)

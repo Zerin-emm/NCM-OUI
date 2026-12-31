@@ -19,6 +19,7 @@
 #include "../../core/plan/ncm_plan.h"
 #include "../../core/probe/ncm_probe.h"
 #include "../../core/tag/ncm_tag.h"
+#include "../../core/update/ncm_update.h"
 #include "../../core/util/ncm_util.h"
 
 static int g_checks;
@@ -1453,6 +1454,58 @@ static void test_probe(void)
     ncm_path_list_free(&list);
 }
 
+/* ---------------- 更新检查测试 ---------------- */
+
+static void test_update(void)
+{
+    CHECK(ncm_update_is_newer("v0.1.1", "0.1.0"));
+    CHECK(!ncm_update_is_newer("v0.1.0", "0.1.0"));
+    CHECK(!ncm_update_is_newer("0.1.0", "0.1.0"));
+    CHECK(ncm_update_is_newer("v0.2.0", "0.1.9"));
+    CHECK(ncm_update_is_newer("1.0.0", "0.9.9"));
+    CHECK(ncm_update_is_newer("0.1.10", "0.1.9"));
+    CHECK(!ncm_update_is_newer("v0.1.0-beta", "0.1.0"));
+    CHECK(ncm_update_is_newer("v1.0.0-rc1", "0.9.9"));
+    CHECK(ncm_update_is_newer("0.2.1", NCM_CURRENT_VERSION));
+    CHECK(!ncm_update_is_newer("0.2.0", NCM_CURRENT_VERSION));
+
+    char buf[256];
+    ncm_update_describe_http_error(404, "Not Found", buf, sizeof(buf));
+    CHECK_STR(buf, "未找到发布版本或仓库不存在");
+    ncm_update_describe_http_error(403, "API rate limit exceeded", buf, sizeof(buf));
+    CHECK(strstr(buf, "频繁") != NULL);
+    ncm_update_describe_http_error(500, "", buf, sizeof(buf));
+    CHECK(strstr(buf, "500") != NULL);
+    ncm_update_describe_http_error(500, "   ", buf, sizeof(buf));
+    CHECK(strstr(buf, "500") != NULL);
+    ncm_update_describe_http_error(
+        500, "some   long\nmessage that definitely exceeds twenty eight characters limit", buf,
+        sizeof(buf));
+    CHECK(strstr(buf, "GitHub 错误 500：") != NULL);
+    CHECK(strstr(buf, "…") != NULL);
+    CHECK(strstr(buf, "definitely") == NULL);
+    ncm_update_describe_http_error(500, "boom", buf, sizeof(buf));
+    CHECK_STR(buf, "GitHub 错误 500：boom");
+
+    /* 可选联网测试（设置环境变量 NCM_TEST_LIVE=1 时运行） */
+    const char *live = getenv("NCM_TEST_LIVE");
+    if (live && strcmp(live, "1") == 0) {
+        ncm_release_info info;
+        char err[256] = {0};
+        int rc = ncm_update_check_latest(&info, err, sizeof(err));
+        if (rc == 0) {
+            CHECK(info.tag_name && info.tag_name[0]);
+            CHECK(info.html_url && strstr(info.html_url, "github.com/Zerin-emm/NCM-OUI") != NULL);
+            printf("live release: %s update=%d url=%s\n", info.tag_name, info.update_available,
+                   info.html_url);
+            ncm_release_info_free(&info);
+        } else {
+            printf("live update result: %s\n", err);
+            CHECK(err[0] != 0);
+        }
+    }
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1470,6 +1523,8 @@ int main(void)
     test_lyrics();
     printf("[test] probe\n");
     test_probe();
+    printf("[test] update\n");
+    test_update();
     printf("core tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
