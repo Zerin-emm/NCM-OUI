@@ -17,6 +17,7 @@
 #include "../../core/lyrics/ncm_lyrics.h"
 #include "../../core/ncm/ncm.h"
 #include "../../core/plan/ncm_plan.h"
+#include "../../core/probe/ncm_probe.h"
 #include "../../core/tag/ncm_tag.h"
 #include "../../core/util/ncm_util.h"
 
@@ -1337,6 +1338,121 @@ static void test_lyrics(void)
     }
 }
 
+/* ---------------- 网易云目录探测测试 ---------------- */
+
+static void test_probe(void)
+{
+    /* library.dat 原始字节扫描：按出现次数降序、大小写不敏感 .ncm */
+    ncm_buf bytes;
+    ncm_buf_init(&bytes);
+    ncm_buf_append(&bytes, "\x00\x01junk-header", 14);
+    const char *first = "D:\\Windows\\Music\\CloudMusic\\VipSongsDownload\\歌曲 A - 歌手.ncm";
+    const char *second = "D:\\Windows\\Music\\CloudMusic\\VipSongsDownload\\Song B.NCM";
+    const char *third = "D:\\Windows\\Downloads\\Other.ncm";
+    ncm_buf_append_str(&bytes, first);
+    ncm_buf_append(&bytes, "\x00\x1f", 2);
+    ncm_buf_append_str(&bytes, second);
+    ncm_buf_append_byte(&bytes, 0);
+    ncm_buf_append_str(&bytes, third);
+    ncm_buf_append_byte(&bytes, 0);
+    ncm_path_list list;
+    ncm_probe_extract_from_bytes(bytes.data, bytes.len, &list);
+    CHECK(list.count == 2);
+    if (list.count == 2) {
+        CHECK(wcscmp(list.items[0], L"D:\\Windows\\Music\\CloudMusic\\VipSongsDownload") == 0);
+        CHECK(wcscmp(list.items[1], L"D:\\Windows\\Downloads") == 0);
+    }
+    ncm_path_list_free(&list);
+    ncm_buf_free(&bytes);
+
+    /* 相对路径/非盘符前缀忽略 */
+    const char *noise = "noise .ncm noise C:relative.ncm more";
+    ncm_probe_extract_from_bytes((const uint8_t *)noise, strlen(noise), &list);
+    CHECK(list.count == 0);
+    ncm_path_list_free(&list);
+
+    /* 只保留更具体的子目录并去重 */
+    ncm_path_list prune;
+    ncm_path_list_init(&prune);
+    prune.items = (wchar_t **)malloc(4 * sizeof(wchar_t *));
+    prune.cap = 4;
+    prune.items[0] = _wcsdup(L"D:\\Music\\CloudMusic");
+    prune.items[1] = _wcsdup(L"D:\\Music\\CloudMusic\\VipSongsDownload");
+    prune.items[2] = _wcsdup(L"E:\\Other\\VipSongsDownload");
+    prune.items[3] = _wcsdup(L"D:\\Music\\CloudMusic\\VipSongsDownload");
+    prune.count = 4;
+    ncm_probe_prune_most_specific(&prune);
+    CHECK(prune.count == 2);
+    if (prune.count == 2) {
+        CHECK(wcscmp(prune.items[0], L"D:\\Music\\CloudMusic\\VipSongsDownload") == 0);
+        CHECK(wcscmp(prune.items[1], L"E:\\Other\\VipSongsDownload") == 0);
+    }
+    ncm_path_list_free(&prune);
+
+    /* INI / JSON 配置文本提取（使用真实临时目录，因候选必须是已存在目录） */
+    wchar_t dir[MAX_PATH];
+    wchar_t temp_root[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp_root);
+    _snwprintf(dir, MAX_PATH - 1, L"%sncm-oui-probe-%lu", temp_root, (unsigned long)GetCurrentProcessId());
+    dir[MAX_PATH - 1] = 0;
+    CreateDirectoryW(dir, NULL);
+    wchar_t music_dir[MAX_PATH];
+    _snwprintf(music_dir, MAX_PATH - 1, L"%s\\music_dl", dir);
+    music_dir[MAX_PATH - 1] = 0;
+    CreateDirectoryW(music_dir, NULL);
+    char *music_dir_utf8 = ncm_wide_to_utf8(music_dir);
+    CHECK(music_dir_utf8 != NULL);
+    if (music_dir_utf8) {
+        /* INI：带引号的 downloadPath */
+        ncm_buf ini;
+        ncm_buf_init(&ini);
+        ncm_buf_append_str(&ini, "[Download]\r\ndownloadPath = \"");
+        ncm_buf_append_str(&ini, music_dir_utf8);
+        ncm_buf_append_str(&ini, "\"\r\nother = abc\r\n");
+        ncm_probe_extract_config_text(ncm_buf_cstr(&ini), &list);
+        CHECK(list.count == 1);
+        if (list.count == 1) CHECK(wcscmp(list.items[0], music_dir) == 0);
+        ncm_path_list_free(&list);
+        ncm_buf_free(&ini);
+
+        /* JSON：downloadPath（反斜杠转义） */
+        ncm_buf json;
+        ncm_buf_init(&json);
+        ncm_buf_append_str(&json, "{\"downloadPath\":\"");
+        for (const char *p = music_dir_utf8; *p; ++p) {
+            if (*p == '\\') ncm_buf_append_str(&json, "\\\\");
+            else ncm_buf_append_byte(&json, (uint8_t)*p);
+        }
+        ncm_buf_append_str(&json, "\",\"unrelated\":\"x\"}");
+        ncm_probe_extract_config_text(ncm_buf_cstr(&json), &list);
+        CHECK(list.count == 1);
+        if (list.count == 1) CHECK(wcscmp(list.items[0], music_dir) == 0);
+        ncm_path_list_free(&list);
+        ncm_buf_free(&json);
+
+        /* JSON：cache 路径不含 cloudmusic 时忽略 */
+        ncm_buf json_cache;
+        ncm_buf_init(&json_cache);
+        ncm_buf_append_str(&json_cache, "{\"cachePath\":\"");
+        for (const char *p = music_dir_utf8; *p; ++p) {
+            if (*p == '\\') ncm_buf_append_str(&json_cache, "\\\\");
+            else ncm_buf_append_byte(&json_cache, (uint8_t)*p);
+        }
+        ncm_buf_append_str(&json_cache, "\"}");
+        ncm_probe_extract_config_text(ncm_buf_cstr(&json_cache), &list);
+        CHECK(list.count == 0);
+        ncm_path_list_free(&list);
+        ncm_buf_free(&json_cache);
+        free(music_dir_utf8);
+    }
+    RemoveDirectoryW(music_dir);
+    RemoveDirectoryW(dir);
+
+    /* detect 可正常调用（不依赖本机是否安装网易云） */
+    CHECK(ncm_probe_detect(&list) == 0);
+    ncm_path_list_free(&list);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1352,6 +1468,8 @@ int main(void)
     test_plan();
     printf("[test] lyrics\n");
     test_lyrics();
+    printf("[test] probe\n");
+    test_probe();
     printf("core tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
