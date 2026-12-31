@@ -1,0 +1,7 @@
+/build/
+/poc_result.txt
+*.pdb
+*.ilk
+*.obj
+*.res
+tests/fixtures/local/
