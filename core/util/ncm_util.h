@@ -1,0 +1,30 @@
+#ifndef NCM_UTIL_H
+#define NCM_UTIL_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* 动态字节缓冲（也用作 UTF-8 字符串构造器） */
+typedef struct ncm_buf {
+    uint8_t *data;
+    size_t len;
+    size_t cap;
+} ncm_buf;
+
+void ncm_buf_init(ncm_buf *b);
+void ncm_buf_free(ncm_buf *b);
+int ncm_buf_reserve(ncm_buf *b, size_t extra);
+int ncm_buf_append(ncm_buf *b, const void *data, size_t len);
+int ncm_buf_append_byte(ncm_buf *b, uint8_t value);
+int ncm_buf_append_str(ncm_buf *b, const char *text);
+int ncm_buf_printf(ncm_buf *b, const char *fmt, ...);
+char *ncm_buf_cstr(ncm_buf *b);
+
+void ncm_set_error(char *err, size_t cap, const char *fmt, ...);
+char *ncm_strdup(const char *text);
+
+wchar_t *ncm_utf8_to_wide(const char *utf8);
+char *ncm_wide_to_utf8(const wchar_t *wide);
+
+#endif /* NCM_UTIL_H */

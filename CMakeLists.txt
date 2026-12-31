@@ -8,15 +8,32 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 if(MSVC)
-    # 静态 CRT、无 RTTI、无 C++ 异常（Direct2D/DirectWrite 头文件仍要求 C++ 编译）
+    # 静态 CRT、无 RTTI、无 C++ 异常
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     add_compile_options(/W4 /utf-8)
     add_compile_definitions(UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS WIN32_LEAN_AND_MEAN NOMINMAX)
 endif()
 
-# Phase 0：Win32 + Direct2D/DirectWrite 自绘空窗 PoC（体积 / 内存 / 启动基线）
+enable_testing()
+
+# ---------------- core（纯 C11 静态库） ----------------
+add_library(ncm_oui_core STATIC
+    core/util/ncm_util.c
+    core/json/ncm_json.c
+    core/crypto/ncm_crypto.c
+    core/ncm/ncm.c
+)
+set_property(TARGET ncm_oui_core PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+target_include_directories(ncm_oui_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core)
+
+# ---------------- 测试 ----------------
+add_executable(ncm_core_tests tests/core/test_main.c)
+target_link_libraries(ncm_core_tests PRIVATE ncm_oui_core)
+add_test(NAME core_tests COMMAND ncm_core_tests)
+
+# ---------------- Phase 0 PoC ----------------
 add_executable(win32_d2d_poc WIN32 poc/win32_d2d_poc.cpp)
-target_compile_options(win32_d2d_poc PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/GR- /EHs-c->)
+target_compile_options(win32_d2d_poc PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/GR->)
 target_link_libraries(win32_d2d_poc PRIVATE d2d1 dwrite user32 gdi32 psapi shell32)
 set_property(TARGET win32_d2d_poc PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
 target_link_options(win32_d2d_poc PRIVATE $<$<CONFIG:Release>:/OPT:REF /OPT:ICF /LTCG>)
