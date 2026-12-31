@@ -21,6 +21,7 @@
 #include "../../core/tag/ncm_tag.h"
 #include "../../core/update/ncm_update.h"
 #include "../../core/util/ncm_util.h"
+#include "../../include/ncm_oui_core.h"
 
 static int g_checks;
 static int g_failures;
@@ -1269,7 +1270,7 @@ static void test_lyrics(void)
     ncm_lyrics_options opt;
     memset(&opt, 0, sizeof(opt));
     opt.save_lyrics = 1;
-    ncm_warnings warnings;
+    ncm_warnings_list warnings;
     ncm_warnings_init(&warnings);
     out = ncm_lyrics_resolve(ncm_path, 0, &opt, &warnings);
     CHECK_STR(out, "[00:01.000]本地歌词\n");
@@ -1506,6 +1507,294 @@ static void test_update(void)
     }
 }
 
+/* ---------------- 转换与会话测试 ---------------- */
+
+typedef struct test_progress {
+    int calls;
+    int last;
+} test_progress;
+
+static void test_progress_cb(int percent, void *user)
+{
+    test_progress *p = (test_progress *)user;
+    p->calls++;
+    p->last = percent;
+}
+
+static void fill_test_meta(ncm_track_meta *meta, const char *title, const char *artist)
+{
+    memset(meta, 0, sizeof(*meta));
+    meta->song_id = 123;
+    meta->album_id = 456;
+    meta->title = ncm_strdup(title);
+    meta->artist = ncm_strdup(artist);
+    meta->album = ncm_strdup("测试专辑");
+    meta->album_artist = ncm_strdup("");
+    meta->year = ncm_strdup("2024");
+    meta->track = 3;
+    meta->disc = 1;
+    meta->duration_ms = 1500;
+}
+
+static void test_convert(void)
+{
+    wchar_t dir[MAX_PATH];
+    wchar_t temp_root[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp_root);
+    _snwprintf(dir, MAX_PATH - 1, L"%sncm-oui-convert-%lu", temp_root,
+               (unsigned long)GetCurrentProcessId());
+    dir[MAX_PATH - 1] = 0;
+    CreateDirectoryW(dir, NULL);
+    wchar_t out_dir[MAX_PATH];
+    _snwprintf(out_dir, MAX_PATH - 1, L"%s\\out", dir);
+    out_dir[MAX_PATH - 1] = 0;
+    CreateDirectoryW(out_dir, NULL);
+
+    ncm_buf audio = make_audio();
+    ncm_buf cover = make_cover();
+    ncm_buf ncm = build_ncm(audio.data, audio.len, cover.data, cover.len, 0);
+    wchar_t source[MAX_PATH], lrc[MAX_PATH];
+    _snwprintf(source, MAX_PATH - 1, L"%s\\song.ncm", dir);
+    _snwprintf(lrc, MAX_PATH - 1, L"%s\\song.lrc", dir);
+    source[MAX_PATH - 1] = 0;
+    lrc[MAX_PATH - 1] = 0;
+    write_file_bytes(source, ncm.data, ncm.len);
+    write_wide_bytes(lrc, "[00:01.000]本地歌词\n", strlen("[00:01.000]本地歌词\n"));
+
+    ncm_task task;
+    memset(&task, 0, sizeof(task));
+    task.id = 1;
+    task.index = 1;
+    task.source = source;
+    task.input_root = dir;
+    task.audio_format = "mp3";
+    task.audio_size = audio.len;
+    fill_test_meta(&task.metadata, "测试歌曲", "测试歌手");
+
+    ncm_options opt;
+    ncm_options_default(&opt);
+    CHECK(opt.tags == 1 && opt.cover == 1 && opt.name_format == 1 && opt.conflict == 0 &&
+          opt.layout == 0 && opt.source_cleanup == 0 && opt.template != NULL);
+    opt.save_lyrics = 1;
+    opt.export_cover = 1;
+
+    test_progress progress;
+    memset(&progress, 0, sizeof(progress));
+    ncm_result result;
+    char err[512] = {0};
+    CHECK(ncm_convert_one(&task, &opt, out_dir, NULL, NULL, test_progress_cb, &progress, &result,
+                          err, sizeof(err)) == 0);
+    if (err[0]) printf("convert error: %s\n", err);
+    CHECK(result.path != NULL && result.skipped == 0 && result.audio_bytes == audio.len);
+    CHECK(progress.calls > 0 && progress.last == 100);
+    CHECK(result.warnings.count == 0);
+    CHECK(result.format && strcmp(result.format, "mp3") == 0);
+    int failed = g_failures;
+    if (result.path) {
+        const wchar_t *fname = result.path;
+        for (const wchar_t *p = result.path; *p; ++p) {
+            if (*p == L'\\' || *p == L'/') fname = p + 1;
+        }
+        CHECK(wcscmp(fname, L"测试歌曲-测试歌手.mp3") == 0);
+        size_t len = 0;
+        uint8_t *data = slurp_file(result.path, &len);
+        CHECK(data != NULL && len > audio.len && memcmp(data, "ID3", 3) == 0);
+        if (data) {
+            /* 测试音频自带 10 字节伪造 ID3 头，写标签时按其已有标签重写，剩余负载应完整保留 */
+            CHECK(bytes_suffix(data, len, audio.data + 10, audio.len - 10));
+            const uint8_t *frame = NULL;
+            size_t frame_len = 0;
+            CHECK(id3_test_frame(data, len, "TIT2", &frame, &frame_len));
+            if (frame) {
+                char *text = id3_test_decode_text(frame, frame_len);
+                CHECK_STR(text, "测试歌曲");
+                free(text);
+            }
+            CHECK(id3_test_frame(data, len, "TPE1", &frame, &frame_len));
+            if (frame) {
+                char *text = id3_test_decode_text(frame, frame_len);
+                CHECK_STR(text, "测试歌手");
+                free(text);
+            }
+            /* 导出封面伴随文件 */
+            wchar_t *cover_path = ncm_plan_companion(result.path, ".png");
+            CHECK(cover_path && wide_file_equals(cover_path, cover.data, cover.len));
+            /* 保存的本地歌词 */
+            wchar_t *lrc_path = ncm_plan_companion(result.path, ".lrc");
+            const char *expect_lrc = "[00:01.000]本地歌词\n";
+            CHECK(lrc_path && wide_file_equals(lrc_path, expect_lrc, strlen(expect_lrc)));
+            DeleteFileW(lrc_path);
+            DeleteFileW(cover_path);
+            free(lrc_path);
+            free(cover_path);
+            free(data);
+        }
+        DeleteFileW(result.path);
+    }
+    (void)failed;
+    ncm_result_free(&result);
+
+    /* 冲突跳过：先正常生成，再用 skip 策略应被跳过 */
+    ncm_options skip;
+    ncm_options_default(&skip);
+    skip.conflict = 1;
+    memset(&result, 0, sizeof(result));
+    CHECK(ncm_convert_one(&task, &skip, out_dir, NULL, NULL, NULL, NULL, &result, err,
+                          sizeof(err)) == 0);
+    CHECK(result.skipped == 0);
+    ncm_result_free(&result);
+    memset(&result, 0, sizeof(result));
+    CHECK(ncm_convert_one(&task, &skip, out_dir, NULL, NULL, NULL, NULL, &result, err,
+                          sizeof(err)) == 0);
+    CHECK(result.skipped == 1);
+    if (result.path) DeleteFileW(result.path);
+    ncm_result_free(&result);
+
+    ncm_track_meta_free(&task.metadata);
+    ncm_buf_free(&ncm);
+    ncm_buf_free(&audio);
+    ncm_buf_free(&cover);
+    DeleteFileW(source);
+    DeleteFileW(lrc);
+    RemoveDirectoryW(out_dir);
+    RemoveDirectoryW(dir);
+}
+
+static void test_session(void)
+{
+    wchar_t dir[MAX_PATH];
+    wchar_t temp_root[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp_root);
+    _snwprintf(dir, MAX_PATH - 1, L"%sncm-oui-session-%lu", temp_root,
+               (unsigned long)GetCurrentProcessId());
+    dir[MAX_PATH - 1] = 0;
+    CreateDirectoryW(dir, NULL);
+    wchar_t out_dir[MAX_PATH];
+    _snwprintf(out_dir, MAX_PATH - 1, L"%s\\out", dir);
+    out_dir[MAX_PATH - 1] = 0;
+    CreateDirectoryW(out_dir, NULL);
+
+    ncm_buf audio = make_audio();
+    ncm_buf ncm = build_ncm(audio.data, audio.len, NULL, 0, 0);
+    wchar_t src1[MAX_PATH], src2[MAX_PATH];
+    _snwprintf(src1, MAX_PATH - 1, L"%s\\songA.ncm", dir);
+    _snwprintf(src2, MAX_PATH - 1, L"%s\\songB.ncm", dir);
+    src1[MAX_PATH - 1] = 0;
+    src2[MAX_PATH - 1] = 0;
+    write_file_bytes(src1, ncm.data, ncm.len);
+    write_file_bytes(src2, ncm.data, ncm.len);
+
+    /* 文件收集 */
+    ncm_file_list files;
+    const wchar_t *roots[] = {dir};
+    CHECK(ncm_collect_files(roots, 1, &files) == 0);
+    CHECK(files.count == 2);
+    if (files.count == 2) {
+        CHECK(wcsstr(files.items[0].source, L"songA.ncm") != NULL ||
+              wcsstr(files.items[1].source, L"songA.ncm") != NULL);
+        CHECK(files.items[0].input_root && wcslen(files.items[0].input_root) > 0);
+    }
+    ncm_file_list_free(&files);
+
+    ncm_task tasks[2];
+    memset(tasks, 0, sizeof(tasks));
+    tasks[0].id = 11;
+    tasks[0].index = 1;
+    tasks[0].source = src1;
+    tasks[0].input_root = dir;
+    tasks[0].audio_format = "mp3";
+    tasks[0].audio_size = audio.len;
+    fill_test_meta(&tasks[0].metadata, "歌曲A", "歌手A");
+    tasks[1].id = 22;
+    tasks[1].index = 2;
+    tasks[1].source = src2;
+    tasks[1].input_root = dir;
+    tasks[1].audio_format = "mp3";
+    tasks[1].audio_size = audio.len;
+    fill_test_meta(&tasks[1].metadata, "歌曲B", "歌手B");
+
+    ncm_options opt;
+    ncm_options_default(&opt);
+    opt.playlist = 1;
+    opt.source_cleanup = 2; /* delete */
+
+    char err[512] = {0};
+    ncm_session *session = ncm_session_start(tasks, 2, out_dir, &opt, 2, err, sizeof(err));
+    CHECK(session != NULL);
+    int stage_count = 0, progress_events = 0, finished_count = 0, done_states = 0;
+    int removed_count = 0, batch_done = 0, after_done = 0;
+    wchar_t *playlist_path = NULL;
+    if (session) {
+        ncm_event ev;
+        for (;;) {
+            memset(&ev, 0, sizeof(ev));
+            int rc = ncm_session_poll(session, &ev, 5000);
+            if (rc != 1) {
+                if (rc == -1) after_done = 1;
+                break;
+            }
+            switch (ev.type) {
+            case NCM_EVENT_STAGE:
+                stage_count++;
+                break;
+            case NCM_EVENT_PROGRESS:
+                progress_events++;
+                break;
+            case NCM_EVENT_FINISHED:
+                finished_count++;
+                if (ev.state == NCM_ROW_DONE) done_states++;
+                if (ev.source_removed) removed_count++;
+                break;
+            case NCM_EVENT_BATCH_DONE:
+                batch_done = 1;
+                CHECK(ev.warning == NULL);
+                playlist_path = ev.playlist; /* 接管释放 */
+                ev.playlist = NULL;
+                break;
+            default:
+                break;
+            }
+            ncm_event_free(&ev);
+        }
+        ncm_session_destroy(session);
+    }
+    CHECK(stage_count == 2);
+    CHECK(progress_events > 0);
+    CHECK(finished_count == 2);
+    CHECK(done_states == 2);
+    CHECK(removed_count == 2);
+    CHECK(batch_done == 1);
+    CHECK(after_done == 1);
+    CHECK(!wide_exists(src1) && !wide_exists(src2));
+    CHECK(playlist_path != NULL);
+    if (playlist_path) {
+        size_t pl_len = 0;
+        uint8_t *pl = slurp_file(playlist_path, &pl_len);
+        CHECK(pl && bytes_contains(pl, pl_len, "#EXTM3U", 7));
+        CHECK(pl && bytes_contains(pl, pl_len, "歌曲A", strlen("歌曲A")));
+        CHECK(pl && bytes_contains(pl, pl_len, "歌曲B", strlen("歌曲B")));
+        free(pl);
+        free(playlist_path);
+    }
+
+    /* 清理输出文件 */
+    {
+        wchar_t path[MAX_PATH];
+        _snwprintf(path, MAX_PATH - 1, L"%s\\歌曲A-歌手A.mp3", out_dir);
+        DeleteFileW(path);
+        _snwprintf(path, MAX_PATH - 1, L"%s\\歌曲B-歌手B.mp3", out_dir);
+        DeleteFileW(path);
+        _snwprintf(path, MAX_PATH - 1, L"%s\\本地转换.m3u8", out_dir);
+        DeleteFileW(path);
+    }
+    ncm_track_meta_free(&tasks[0].metadata);
+    ncm_track_meta_free(&tasks[1].metadata);
+    ncm_buf_free(&ncm);
+    ncm_buf_free(&audio);
+    RemoveDirectoryW(out_dir);
+    RemoveDirectoryW(dir);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1525,6 +1814,10 @@ int main(void)
     test_probe();
     printf("[test] update\n");
     test_update();
+    printf("[test] convert\n");
+    test_convert();
+    printf("[test] session\n");
+    test_session();
     printf("core tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

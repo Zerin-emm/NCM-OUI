@@ -554,7 +554,7 @@ int ncm_cover_data(const wchar_t *path, ncm_buf *out_cover, char *err, size_t er
 }
 
 int ncm_decode_audio(const wchar_t *source, const wchar_t *temporary, int include_cover,
-                     ncm_progress_cb progress, void *user, ncm_decoded *out, char *err,
+                     ncm_decode_progress_cb progress, void *user, ncm_decoded *out, char *err,
                      size_t err_cap)
 {
     memset(out, 0, sizeof(*out));

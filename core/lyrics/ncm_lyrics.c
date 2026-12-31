@@ -668,7 +668,7 @@ int ncm_lyrics_fetch_remote(unsigned long long song_id, ncm_lyrics *out, char *e
 /* ================= 解析入口 ================= */
 
 char *ncm_lyrics_resolve(const wchar_t *source_ncm, unsigned long long song_id,
-                         const ncm_lyrics_options *options, ncm_warnings *warnings)
+                         const ncm_lyrics_options *options, ncm_warnings_list *warnings)
 {
     if (!options || (!options->save_lyrics && !options->embed_lyrics)) return ncm_strdup("");
 

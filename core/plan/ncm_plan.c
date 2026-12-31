@@ -200,12 +200,29 @@ static int ensure_parent_dir(const wchar_t *path)
 
 static uint64_t unix_nanos_now(void)
 {
+    typedef void(WINAPI * get_precise_time_fn)(LPFILETIME);
+    static get_precise_time_fn precise_cache = NULL;
+    get_precise_time_fn precise =
+        (get_precise_time_fn)InterlockedCompareExchangePointer((PVOID volatile *)&precise_cache, NULL,
+                                                               NULL);
+    if (!precise) {
+        precise = (get_precise_time_fn)(void *)GetProcAddress(
+            GetModuleHandleW(L"kernel32.dll"), "GetSystemTimePreciseAsFileTime");
+        InterlockedCompareExchangePointer((PVOID volatile *)&precise_cache, (PVOID)precise, NULL);
+    }
     FILETIME ft;
-    GetSystemTimeAsFileTime(&ft);
+    if (precise) {
+        precise(&ft);
+    } else {
+        GetSystemTimeAsFileTime(&ft);
+    }
     uint64_t ticks = ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
     const uint64_t epoch = 116444736000000000ull;
-    if (ticks <= epoch) return 0;
-    return (ticks - epoch) * 100ull;
+    uint64_t nanos = ticks > epoch ? (ticks - epoch) * 100ull : 0;
+    /* 加原子计数保证并发下临时文件名唯一 */
+    static volatile LONG counter = 0;
+    LONG seq = InterlockedIncrement(&counter);
+    return nanos + (uint64_t)(ULONG)seq;
 }
 
 static wchar_t *format_u64_wide(uint64_t value)

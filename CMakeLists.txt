@@ -28,9 +28,11 @@ add_library(ncm_oui_core STATIC
     core/lyrics/ncm_lyrics.c
     core/probe/ncm_probe.c
     core/update/ncm_update.c
+    core/convert/ncm_convert.c
+    core/convert/ncm_session.c
 )
 set_property(TARGET ncm_oui_core PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
-target_include_directories(ncm_oui_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core)
+target_include_directories(ncm_oui_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(ncm_oui_core PUBLIC winhttp shell32)
 target_compile_definitions(ncm_oui_core PRIVATE NCM_CURRENT_VERSION="${PROJECT_VERSION}")
 

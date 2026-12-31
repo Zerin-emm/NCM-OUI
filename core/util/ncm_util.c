@@ -144,14 +144,14 @@ char *ncm_wide_to_utf8(const wchar_t *wide)
     return utf8;
 }
 
-void ncm_warnings_init(ncm_warnings *warnings)
+void ncm_warnings_init(ncm_warnings_list *warnings)
 {
     warnings->items = NULL;
     warnings->count = 0;
     warnings->cap = 0;
 }
 
-void ncm_warnings_free(ncm_warnings *warnings)
+void ncm_warnings_free(ncm_warnings_list *warnings)
 {
     for (size_t i = 0; i < warnings->count; ++i) free(warnings->items[i]);
     free(warnings->items);
@@ -160,7 +160,7 @@ void ncm_warnings_free(ncm_warnings *warnings)
     warnings->cap = 0;
 }
 
-int ncm_warnings_push(ncm_warnings *warnings, const char *fmt, ...)
+int ncm_warnings_push(ncm_warnings_list *warnings, const char *fmt, ...)
 {
     if (!warnings) return 0;
     va_list args;
@@ -192,4 +192,27 @@ int ncm_warnings_push(ncm_warnings *warnings, const char *fmt, ...)
     }
     warnings->items[warnings->count++] = text;
     return 0;
+}
+
+static ncm_log_cb g_log_callback;
+static void *g_log_user;
+
+void ncm_set_log_callback(ncm_log_cb callback, void *user)
+{
+    InterlockedExchangePointer(&g_log_user, user);
+    InterlockedExchangePointer((PVOID volatile *)&g_log_callback, (PVOID)callback);
+}
+
+void ncm_log_message(int level, const char *fmt, ...)
+{
+    ncm_log_cb callback = (ncm_log_cb)InterlockedCompareExchangePointer((PVOID volatile *)&g_log_callback,
+                                                                        NULL, NULL);
+    if (!callback) return;
+    void *user = InterlockedCompareExchangePointer(&g_log_user, NULL, NULL);
+    char buffer[1024];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(buffer, sizeof(buffer), fmt, args);
+    va_end(args);
+    callback(level, buffer, user);
 }

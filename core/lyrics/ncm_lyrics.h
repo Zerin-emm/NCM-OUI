@@ -46,6 +46,6 @@ int ncm_lyrics_fetch_remote(unsigned long long song_id, ncm_lyrics *out, char *e
 
 /* 解析歌词并返回最终写入文本（空字符串表示没有可用歌词）；警告追加到 warnings */
 char *ncm_lyrics_resolve(const wchar_t *source_ncm, unsigned long long song_id,
-                         const ncm_lyrics_options *options, ncm_warnings *warnings);
+                         const ncm_lyrics_options *options, ncm_warnings_list *warnings);
 
 #endif /* NCM_LYRICS_H */

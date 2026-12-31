@@ -54,7 +54,7 @@ typedef struct ncm_decoded {
     char cover_format[8];
 } ncm_decoded;
 
-typedef void (*ncm_progress_cb)(uint64_t done, uint64_t total, void *user);
+typedef void (*ncm_decode_progress_cb)(uint64_t done, uint64_t total, void *user);
 
 const char *ncm_detect_audio_format(const uint8_t *header, size_t len);
 const char *ncm_detect_cover_format(const uint8_t *header, size_t len);
@@ -67,7 +67,7 @@ void ncm_inspect(const wchar_t *path, ncm_inspection *out);
 void ncm_inspection_free(ncm_inspection *inspection);
 
 int ncm_decode_audio(const wchar_t *source, const wchar_t *temporary, int include_cover,
-                     ncm_progress_cb progress, void *user, ncm_decoded *out, char *err,
+                     ncm_decode_progress_cb progress, void *user, ncm_decoded *out, char *err,
                      size_t err_cap);
 void ncm_decoded_free(ncm_decoded *decoded);
 
