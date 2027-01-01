@@ -14,17 +14,17 @@ Phase 0 体积/内存基线（Win32 + Direct2D/DirectWrite PoC，960×640、1002
 ## 1. 配置策略
 
 - **CLI / DLL**：不读取、不依赖任何本地配置文件。以内置默认配置为起点，只有调用端显式指定的参数/字段覆盖对应项，其余保持默认。
-- **GUI**：唯一读写 `settings.json` 的组件；默认 `%APPDATA%\NCM-OUI\settings.json`，若程序目录存在 `config\location.txt`（内容 `portable`）则使用程序目录 `config\settings.json`。缺失字段用内置默认补齐。
+- **GUI**：唯一读写 `settings.json` 的组件；默认 `%APPDATA%\NCM-OUI\settings.json`，若程序目录存在 `config\location.txt`（内容 `portable`）则使用程序目录 `config\settings.json`。配置文件仅保存与内置默认不同的设置项：用户把某项改回默认值时从文件删除该键；缺失键加载时按内置默认处理；无旧版本兼容负担。GUI 界面设置（主题等）与转换选项统一按此规则。
 
 ### 1.1 内置默认配置（`ncm_options_default`）
 
 | 字段 | 默认值 |
 |---|---|
-| tags / cover | true / true |
+| tags / cover | true / true（写入音乐标签 / 写入音乐封面：内嵌） |
 | enrich / replace_existing | false / false |
 | save_lyrics / embed_lyrics / translation / romanization | false（全关） |
-| export_cover / album_cover / playlist | false（全关） |
-| cover_output_dir | 空（跟随输出目录） |
+| export_cover / playlist | false（全关；导出独立封面为附加项） |
+| cover_output_dir | 空（仅用于独立「导出封面」；GUI 未设置时每次询问，CLI 独立导出必须显式指定输出目录） |
 | name_format | `title-artist`（歌曲名-歌手） |
 | layout | `current`（保持原目录结构） |
 | template | `{artist}/{album}/{track} - {title}` |
@@ -35,7 +35,7 @@ Phase 0 体积/内存基线（Win32 + Direct2D/DirectWrite PoC，960×640、1002
 ### 1.2 命名与布局
 
 - 命名格式三种：`title`（歌曲名）、`title-artist`（歌曲名-歌手）、`artist-title`（歌手-歌曲名）；另支持自定义模板 `template`。
-- 布局：`current`（保持源相对目录）、`source`（源根目录）、`artist-album`（歌手/专辑）、`template`（按模板）。
+- 布局：`current`（保持现状，不保留源子目录，默认）、`source`（保留输入目录结构）、`artist-album`（按歌手/专辑整理）、`playlist`（按歌单整理）、`custom`（自定义模板）。
 - 文件名清洗：非法字符替换、去除首尾空白与点、保留合法 UTF-8 字符（含表情符号）、长度限制、空名回退。
 
 ### 1.3 冲突与提交
@@ -48,9 +48,13 @@ Phase 0 体积/内存基线（Win32 + Direct2D/DirectWrite PoC，960×640、1002
 
 - 标签字段：title、artist、album、album_artist、track、disk、year、lyrics；`replace_existing=false` 时仅在原字段为空时写入。
 - 封面：PNG/JPEG/GIF/BMP 原始字节内嵌（CoverFront），已有封面且 `replace_existing=false` 时保留。
+- 写入音乐封面（`cover`）：把封面内嵌到音频标签；显式关闭（`--no-cover`）时不内嵌，联网获取的封面同样不内嵌。
+- 导出独立封面（`export_cover`）：附加动作，额外另存图片；转换时与音频输出同目录、同主文件名（跟随目录结构与命名格式），扩展名按图片实际格式（`.jpg`/`.png`/…）。
+- 在线封面获取（自动行为，无开关）：NCM 无内嵌封面且需要封面（内嵌或导出）时联网获取——优先下载元数据 `albumPic` 地址（http 自动升级为 https），失败或缺失时回退网易云公开歌曲详情接口 `https://music.163.com/api/song/detail?id={id}&ids=[{id}]` 取 `album.picUrl` 再下载；仅接受 PNG/JPEG；失败不中断转换，追加 WARN「在线封面获取失败：…」；CLI/DLL 在整批转换结束后输出 WARN，GUI 顶部 toast 显示 `WARN` 前缀 3 秒自动消失（ERROR 同理）。三端说明文案：优先使用 NCM 内嵌封面；没有时联网获取网易云专辑封面（免登录）。
+- 独立「导出封面」操作（不转换音频）：读取 NCM 内嵌封面导出，无内嵌封面时同样自动联网获取，失败则该任务报错；输出目录——GUI 未设置「封面保存目录」时每次询问、设置后不再询问，CLI 必须显式指定 `-o/--output` 否则报错，DLL 由调用方传入；导出相对路径按当前目录结构与命名格式生成。
+- 已删除「按专辑合并封面」选项（`album_cover` / `--album-cover`）。
 - 首期写标签格式：FLAC（VORBIS_COMMENT + PICTURE）、MP3（ID3v2.3/2.4）、WAV（`ID3 ` 块）；M4A/OGG 首期跳过标签写入并给出 warning。
 - 歌词：本地同名 `.lrc` 优先；缺失或启用译文/音译时请求网易云公开接口 `https://music.163.com/api/song/lyric?id={id}&lv=-1&kv=-1&tv=-1&rv=-1`；支持译文/音译时间轴合并、纯音乐/无歌词判定；可保存 `.lrc` 与内嵌歌词（`ItemKey::Lyrics`）。
-- 封面导出：随音频同目录 `.{ext}`，或 `album_cover` 模式按专辑名导出（`专辑名_专辑ID.ext`）。
 - 源文件处理：`keep`（保留）、`trash`（回收站）、`delete`（删除），仅在输出提交成功后执行。
 
 ### 1.5 探测与更新检查
@@ -61,7 +65,8 @@ Phase 0 体积/内存基线（Win32 + Direct2D/DirectWrite PoC，960×640、1002
 ## 2. CLI 契约（NCM-OUI-CLI.exe）
 
 - 子命令：`convert PATH...`、`info PATH...`、`export-cover PATH...`、`detect`、`config show|path`（`config` 仅展示内置默认与生效参数，不读写本地配置）。
-- `convert` 参数：`-o/--output DIR`、`--threads N`、`--layout`、`--template`、`--name-format`、`--conflict`、`--source-cleanup`、`--tags/--no-tags`、`--cover/--no-cover`、`--enrich/--no-enrich`、`--replace-existing/--no-replace-existing`、`--save-lyrics`、`--embed-lyrics`、`--translation`、`--romanization`、`--export-cover`、`--album-cover`、`--playlist`、`--cover-output-dir DIR`、`--dry-run`、`--json`、`-q/--quiet`、`-v/--verbose`、`--log-file FILE`。
+- `export-cover` 子命令必须显式指定输出目录 `-o/--output DIR`，未指定则参数错误（退出码 2，输出 ERROR）；不询问、不使用默认目录。
+- `convert` 参数：`-o/--output DIR`、`--threads N`、`--layout`、`--template`、`--name-format`、`--conflict`、`--source-cleanup`、`--tags/--no-tags`、`--cover/--no-cover`（写入音乐封面：内嵌）、`--enrich/--no-enrich`、`--replace-existing/--no-replace-existing`、`--save-lyrics`、`--embed-lyrics`、`--translation`、`--romanization`、`--export-cover`（附加导出独立封面：与音频输出同目录同主名）、`--playlist`、`--cover-output-dir DIR`（保留字段）、`--dry-run`、`--json`、`-q/--quiet`、`-v/--verbose`、`--log-file FILE`。已删除 `--album-cover`。
 - 全局：`--version`、`--help`（含各子命令帮助）。
 - 参数合并：内置默认 → 仅显式参数覆盖。
 - 输出：stdout 结果（人类可读或 `--json` 单对象）；stderr 进度/警告/错误。`--json` 时 stdout 仅含 JSON。
@@ -98,7 +103,8 @@ void ncm_free(void *p);
 - 工具栏：添加文件、添加文件夹、网易云目录、清空。
 - 空状态与文件表格：表头排序；行复选框与全选（三态，筛选下只作用于可见项，取消全选清除隐藏项）；列：复选框、文件（自适应像素省略）、容器类型（112px；有 UnsupportedVariant 时 157px）、状态徽章（128px）；列表裁剪在圆角卡片内；1002+ 行虚拟滚动；行右键：打开输出目录、打开源目录、移除。
 - 底栏：保存到 + 路径（像素省略）+「更改目录」+「打开目录」+「转换设置」+ 右侧「开始转换 (N)」；转换中隐藏「打开目录」「转换设置」、「更改目录」位置固定不动，显示「取消」+ 进度条 + 「已完成 N / 总数 个文件」；结束后恢复显示与「已选 … / 完成 …」摘要。
-- 弹窗：转换设置（全套选项、命名格式下拉与预览、歌词区：保存/内嵌/翻译/音译）；设置（程序主题：跟随系统/浅色/深色；添加至右键菜单复选框）；关于（4 行信息卡：开源许可/运行环境/数据目录/版本状态，检查更新状态机）。
+- 弹窗：转换设置（全套选项、命名格式下拉与预览；封面区：写入音乐封面 / 导出独立封面，附说明「优先使用 NCM 内嵌封面；没有时联网获取网易云专辑封面（免登录）」；歌词区：保存/内嵌/翻译/音译）；设置（程序主题：跟随系统/浅色/深色；添加至右键菜单复选框）；关于（4 行信息卡：开源许可/运行环境/数据目录/版本状态，检查更新状态机）。
+- 目录默认：歌曲保存目录缺省为系统「音乐」目录 `\NCM Output`；手动设置后写入配置覆盖默认。封面保存目录缺省不写入配置，独立「导出封面」时每次询问；设置后写入配置、不再询问。
 - 系统集成：`HKCU\Software\Classes\.ncm\shell\NCMOUI.Convert` 传统 verb（名称「通过 NCM-OUI转换」、图标、`MultiSelectModel=Player`）；单实例命名管道（已运行时前置并转交文件）；命令行传入 ncm 路径启动加载；`IFileDialog` 文件/目录选择；打开输出目录；回收站清理。
 - 拖放/右键菜单/单实例均不弹控制台窗口。
 

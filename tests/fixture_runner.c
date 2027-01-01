@@ -5,6 +5,7 @@
 
 #include "../include/ncm_oui_core.h"
 #include "../core/convert/ncm_task_meta.h"
+#include "../core/net/ncm_http.h"
 #include "../core/util/ncm_util.h"
 
 #include <stdio.h>
@@ -26,6 +27,24 @@ static void print_usage(void)
     fprintf(stderr, "usage: ncm_fixture_runner convert <out-dir> <audio|tagged> <path>...\n");
 }
 
+/* 离线对拍：禁止真实联网（无内嵌封面的样本会自动尝试联网获取封面，这里统一快速失败并记 WARN，
+ * 联网成功路径由 core 单元测试的 mock 覆盖）。 */
+static int offline_transport(const char *url, const char *const *header_names,
+                             const char *const *header_values, size_t header_count,
+                             int *out_status, char **out_body, size_t *out_body_len, char *err,
+                             size_t err_cap)
+{
+    (void)url;
+    (void)header_names;
+    (void)header_values;
+    (void)header_count;
+    if (out_status) *out_status = 0;
+    if (out_body) *out_body = NULL;
+    if (out_body_len) *out_body_len = 0;
+    ncm_set_error(err, err_cap, "离线对拍模式禁用联网");
+    return -1;
+}
+
 int wmain(int argc, wchar_t **argv)
 {
     SetConsoleOutputCP(CP_UTF8);
@@ -35,6 +54,7 @@ int wmain(int argc, wchar_t **argv)
     }
     const wchar_t *out_dir = argv[2];
     const wchar_t *mode = argv[3];
+    ncm_http_set_handler(offline_transport);
     int tagged;
     if (wcscmp(mode, L"audio") == 0) {
         tagged = 0;
@@ -102,6 +122,7 @@ int wmain(int argc, wchar_t **argv)
             task->metadata.album = ncm_strdup("");
             task->metadata.album_artist = ncm_strdup("");
             task->metadata.year = ncm_strdup("");
+            task->metadata.cover_url = ncm_strdup("");
             format = ncm_strdup("mp3");
             audio_size = 0;
         }

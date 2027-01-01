@@ -168,7 +168,7 @@ int ncm_http_get(const char *url, const char *const *header_names,
                 ncm_set_error(err, err_cap, "内存不足");
                 goto cleanup;
             }
-            if (collected.len > 512 * 1024) {
+            if (collected.len > 16 * 1024 * 1024) {
                 ncm_buf_free(&collected);
                 ncm_set_error(err, err_cap, "响应数据过大");
                 goto cleanup;

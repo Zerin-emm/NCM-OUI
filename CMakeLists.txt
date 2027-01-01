@@ -26,6 +26,7 @@ add_library(ncm_oui_core STATIC
     core/plan/ncm_plan.c
     core/net/ncm_http.c
     core/lyrics/ncm_lyrics.c
+    core/cover/ncm_cover.c
     core/probe/ncm_probe.c
     core/update/ncm_update.c
     core/convert/ncm_convert.c

@@ -12,6 +12,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../../core/convert/ncm_task_meta.h"
+#include "../../core/cover/ncm_cover.h"
 #include "../../core/crypto/ncm_crypto.h"
 #include "../../core/json/ncm_json.h"
 #include "../../core/lyrics/ncm_lyrics.h"
@@ -173,8 +175,8 @@ static void write_file_bytes(const wchar_t *path, const uint8_t *data, size_t le
     CloseHandle(h);
 }
 
-static ncm_buf build_ncm(const uint8_t *audio, size_t audio_len, const uint8_t *cover,
-                         size_t cover_len, size_t padding)
+static ncm_buf build_ncm_json(const uint8_t *audio, size_t audio_len, const uint8_t *cover,
+                              size_t cover_len, size_t padding, const char *json)
 {
     ncm_buf out;
     ncm_buf_init(&out);
@@ -189,10 +191,6 @@ static ncm_buf build_ncm(const uint8_t *audio, size_t audio_len, const uint8_t *
     for (size_t i = 0; i < key_block.len; ++i) key_block.data[i] ^= 0x64;
 
     /* 元数据块 */
-    const char *json =
-        "{\"musicName\":\"测试歌曲\",\"artist\":[[\"测试歌手\",1]],\"album\":\"测试专辑\","
-        "\"format\":\"mp3\",\"musicId\":\"123\",\"albumId\":\"456\",\"trackNumber\":3,"
-        "\"discNumber\":1,\"duration\":1000}";
     ncm_buf meta_plain;
     ncm_buf_init(&meta_plain);
     ncm_buf_append_str(&meta_plain, "music:");
@@ -246,6 +244,15 @@ static ncm_buf build_ncm(const uint8_t *audio, size_t audio_len, const uint8_t *
     ncm_buf_free(&meta_block);
     ncm_buf_free(&encrypted_audio);
     return out;
+}
+
+static ncm_buf build_ncm(const uint8_t *audio, size_t audio_len, const uint8_t *cover,
+                         size_t cover_len, size_t padding)
+{
+    return build_ncm_json(audio, audio_len, cover, cover_len, padding,
+                          "{\"musicName\":\"测试歌曲\",\"artist\":[[\"测试歌手\",1]],\"album\":\"测试专辑\","
+                          "\"format\":\"mp3\",\"musicId\":\"123\",\"albumId\":\"456\",\"trackNumber\":3,"
+                          "\"discNumber\":1,\"duration\":1000}");
 }
 
 static ncm_buf make_audio(void)
@@ -1810,6 +1817,7 @@ static void fill_test_meta(ncm_track_meta *meta, const char *title, const char *
     meta->album = ncm_strdup("测试专辑");
     meta->album_artist = ncm_strdup("");
     meta->year = ncm_strdup("2024");
+    meta->cover_url = ncm_strdup("");
     meta->track = 3;
     meta->disc = 1;
     meta->duration_ms = 1500;
@@ -2074,6 +2082,450 @@ static void test_session(void)
     RemoveDirectoryW(dir);
 }
 
+/* ---------------- 在线封面获取测试（按 URL 路由的 Mock） ---------------- */
+
+typedef struct cover_route {
+    const char *fragment;
+    int status;
+    const uint8_t *data;
+    size_t len;
+} cover_route;
+
+static const cover_route *g_cover_routes;
+static size_t g_cover_route_count;
+static int g_cover_mock_calls;
+static char g_cover_mock_urls[8][512];
+static int g_cover_mock_saw_referer;
+
+static int cover_mock_transport(const char *url, const char *const *header_names,
+                                const char *const *header_values, size_t header_count,
+                                int *out_status, char **out_body, size_t *out_body_len, char *err,
+                                size_t err_cap)
+{
+    g_cover_mock_saw_referer = 0;
+    for (size_t i = 0; i < header_count; ++i) {
+        if (header_names[i] && header_values[i] && strcmp(header_names[i], "Referer") == 0) {
+            g_cover_mock_saw_referer = 1;
+        }
+    }
+    if (g_cover_mock_calls < 8) {
+        snprintf(g_cover_mock_urls[g_cover_mock_calls], sizeof(g_cover_mock_urls[0]), "%s",
+                 url ? url : "");
+    }
+    g_cover_mock_calls++;
+    const char *target = url ? url : "";
+    for (size_t i = 0; i < g_cover_route_count; ++i) {
+        if (strstr(target, g_cover_routes[i].fragment) == NULL) continue;
+        const cover_route *r = &g_cover_routes[i];
+        if (out_status) *out_status = r->status;
+        if (out_body) {
+            char *body = (char *)malloc(r->len + 1);
+            if (!body) {
+                ncm_set_error(err, err_cap, "内存不足");
+                return -1;
+            }
+            if (r->len) memcpy(body, r->data, r->len);
+            body[r->len] = 0;
+            *out_body = body;
+        }
+        if (out_body_len) *out_body_len = r->len;
+        return 0;
+    }
+    if (out_status) *out_status = 404;
+    if (out_body) {
+        const char msg[] = "{\"code\":404}";
+        size_t mlen = sizeof(msg) - 1;
+        char *body = (char *)malloc(mlen + 1);
+        if (!body) {
+            ncm_set_error(err, err_cap, "内存不足");
+            return -1;
+        }
+        memcpy(body, msg, mlen + 1);
+        *out_body = body;
+    }
+    if (out_body_len) *out_body_len = 11;
+    return 0;
+}
+
+static void cover_mock_set(const cover_route *routes, size_t count)
+{
+    g_cover_routes = routes;
+    g_cover_route_count = count;
+    g_cover_mock_calls = 0;
+    g_cover_mock_saw_referer = 0;
+    memset(g_cover_mock_urls, 0, sizeof(g_cover_mock_urls));
+    ncm_http_set_handler(cover_mock_transport);
+}
+
+static void test_online_cover(void)
+{
+    static const uint8_t jpeg_cover[] = {0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F',
+                                         0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09};
+    ncm_buf png_buf = make_cover();
+    const uint8_t *png_cover = png_buf.data;
+    size_t png_len = png_buf.len;
+
+    /* 1) 直接调用：albumPic 为 http://，应升级为 https 并成功下载（JPEG） */
+    {
+        const cover_route routes[] = {
+            {"p1.music.126.net/album.jpg", 200, jpeg_cover, sizeof(jpeg_cover)},
+        };
+        cover_mock_set(routes, 1);
+        uint8_t *data = NULL;
+        size_t len = 0;
+        char fmt[16] = {0};
+        char err[256] = {0};
+        CHECK(ncm_cover_fetch_online("http://p1.music.126.net/album.jpg", 0, &data, &len, fmt,
+                                     sizeof(fmt), err, sizeof(err)) == 0);
+        CHECK(data && len == sizeof(jpeg_cover) && memcmp(data, jpeg_cover, len) == 0);
+        CHECK_STR(fmt, "jpeg");
+        CHECK(g_cover_mock_calls == 1 &&
+              strcmp(g_cover_mock_urls[0], "https://p1.music.126.net/album.jpg") == 0);
+        CHECK(g_cover_mock_saw_referer == 1);
+        free(data);
+    }
+
+    /* 2) 直接调用：albumPic 下载失败 → 回退网易云公开详情接口 → 下载成功（PNG） */
+    {
+        const char *detail_json =
+            "{\"code\":200,\"songs\":[{\"album\":{\"picUrl\":\"http://p2.music.126.net/detail.png\"}}]}";
+        const cover_route routes[] = {
+            {"music.163.com/api/song/detail?id=123&ids=[123]", 200,
+             (const uint8_t *)detail_json, strlen(detail_json)},
+            {"p1.music.126.net/broken.jpg", 404, (const uint8_t *)"{}", 2},
+            {"p2.music.126.net/detail.png", 200, png_cover, png_len},
+        };
+        cover_mock_set(routes, 3);
+        uint8_t *data = NULL;
+        size_t len = 0;
+        char fmt[16] = {0};
+        char err[256] = {0};
+        CHECK(ncm_cover_fetch_online("http://p1.music.126.net/broken.jpg", 123, &data, &len, fmt,
+                                     sizeof(fmt), err, sizeof(err)) == 0);
+        CHECK(data && len == png_len && memcmp(data, png_cover, png_len) == 0);
+        CHECK_STR(fmt, "png");
+        CHECK(g_cover_mock_calls == 3);
+        if (g_cover_mock_calls == 3) {
+            CHECK_STR(g_cover_mock_urls[0], "https://p1.music.126.net/broken.jpg");
+            CHECK(strstr(g_cover_mock_urls[1], "music.163.com/api/song/detail") != NULL);
+            CHECK(strstr(g_cover_mock_urls[2], "p2.music.126.net/detail.png") != NULL);
+        }
+        free(data);
+    }
+
+    /* 3) 直接调用：albumPic 与详情接口均失败 → 返回 -1 并合并原因 */
+    {
+        const char *detail_json = "{\"code\":200,\"songs\":[]}";
+        const cover_route routes[] = {
+            {"p1.music.126.net/none.jpg", 404, (const uint8_t *)"{}", 2},
+            {"music.163.com/api/song/detail", 200, (const uint8_t *)detail_json,
+             strlen(detail_json)},
+        };
+        cover_mock_set(routes, 2);
+        uint8_t *data = NULL;
+        size_t len = 0;
+        char fmt[16] = {0};
+        char err[256] = {0};
+        CHECK(ncm_cover_fetch_online("http://p1.music.126.net/none.jpg", 123, &data, &len, fmt,
+                                     sizeof(fmt), err, sizeof(err)) != 0);
+        CHECK(data == NULL && len == 0);
+        CHECK(strstr(err, "返回状态 404") != NULL && strstr(err, "未返回封面地址") != NULL);
+    }
+
+    /* 公共临时目录与样本 */
+    wchar_t dir[MAX_PATH];
+    wchar_t temp_root[MAX_PATH];
+    GetTempPathW(MAX_PATH, temp_root);
+    _snwprintf(dir, MAX_PATH - 1, L"%sncm-oui-online-%lu", temp_root,
+               (unsigned long)GetCurrentProcessId());
+    dir[MAX_PATH - 1] = 0;
+    CreateDirectoryW(dir, NULL);
+    wchar_t source[MAX_PATH];
+    _snwprintf(source, MAX_PATH - 1, L"%s\\online.ncm", dir);
+    source[MAX_PATH - 1] = 0;
+
+    ncm_buf audio = make_audio();
+    const char *online_json =
+        "{\"musicName\":\"在线歌\",\"artist\":[[\"在线歌手\",1]],\"album\":\"在线专辑\","
+        "\"format\":\"mp3\",\"musicId\":\"123\",\"albumId\":\"456\",\"duration\":1000,"
+        "\"albumPic\":\"http://p1.music.126.net/album.jpg\"}";
+    ncm_buf ncm_no_cover =
+        build_ncm_json(audio.data, audio.len, NULL, 0, 0, online_json);
+    ncm_buf ncm_inline = build_ncm_json(audio.data, audio.len, png_cover, png_len, 0,
+                                        online_json);
+
+    /* 4) ncm_task_fill_meta 应从元数据 albumPic 提取 cover_url */
+    write_file_bytes(source, ncm_no_cover.data, ncm_no_cover.len);
+    {
+        ncm_track_meta filled;
+        char *fmt_holder = NULL;
+        unsigned long long size_holder = 0;
+        char ferr[256] = {0};
+        CHECK(ncm_task_fill_meta(source, &fmt_holder, &size_holder, &filled, ferr,
+                                 sizeof(ferr)) == 0);
+        CHECK_STR(filled.cover_url, "http://p1.music.126.net/album.jpg");
+        CHECK(filled.song_id == 123);
+        free(fmt_holder);
+        ncm_track_meta_free(&filled);
+    }
+
+    /* 5) 转换：无内嵌封面 + albumPic 成功 → 封面内嵌，无警告 */
+    wchar_t out_dir[MAX_PATH];
+    {
+        _snwprintf(out_dir, MAX_PATH - 1, L"%s\\out_a", dir);
+        out_dir[MAX_PATH - 1] = 0;
+        CreateDirectoryW(out_dir, NULL);
+        const cover_route routes[] = {
+            {"p1.music.126.net/album.jpg", 200, jpeg_cover, sizeof(jpeg_cover)},
+        };
+        cover_mock_set(routes, 1);
+        ncm_task task;
+        memset(&task, 0, sizeof(task));
+        task.id = 1;
+        task.index = 1;
+        task.source = source;
+        task.input_root = dir;
+        task.audio_format = "mp3";
+        task.audio_size = audio.len;
+        fill_test_meta(&task.metadata, "在线歌", "在线歌手");
+        free(task.metadata.cover_url);
+        task.metadata.cover_url = ncm_strdup("http://p1.music.126.net/album.jpg");
+        ncm_options opt;
+        ncm_options_default(&opt);
+        ncm_result result;
+        char err[512] = {0};
+        CHECK(ncm_convert_one(&task, &opt, out_dir, NULL, NULL, NULL, NULL, &result, err,
+                              sizeof(err)) == 0);
+        CHECK(result.warnings.count == 0);
+        CHECK(g_cover_mock_calls == 1);
+        if (result.path) {
+            size_t out_len = 0;
+            uint8_t *out_data = slurp_file(result.path, &out_len);
+            CHECK(out_data && bytes_contains(out_data, out_len, jpeg_cover, sizeof(jpeg_cover)));
+            free(out_data);
+            DeleteFileW(result.path);
+        }
+        ncm_result_free(&result);
+        ncm_track_meta_free(&task.metadata);
+        RemoveDirectoryW(out_dir);
+    }
+
+    /* 6) 转换：无内嵌封面 + 联网失败 → 转换成功并追加 WARN 警告，不再产生封面 */
+    {
+        _snwprintf(out_dir, MAX_PATH - 1, L"%s\\out_b", dir);
+        out_dir[MAX_PATH - 1] = 0;
+        CreateDirectoryW(out_dir, NULL);
+        cover_mock_set(NULL, 0);
+        ncm_task task;
+        memset(&task, 0, sizeof(task));
+        task.id = 1;
+        task.index = 1;
+        task.source = source;
+        task.input_root = dir;
+        task.audio_format = "mp3";
+        task.audio_size = audio.len;
+        fill_test_meta(&task.metadata, "在线歌", "在线歌手");
+        free(task.metadata.cover_url);
+        task.metadata.cover_url = ncm_strdup("http://p1.music.126.net/album.jpg");
+        ncm_options opt;
+        ncm_options_default(&opt);
+        ncm_result result;
+        char err[512] = {0};
+        CHECK(ncm_convert_one(&task, &opt, out_dir, NULL, NULL, NULL, NULL, &result, err,
+                              sizeof(err)) == 0);
+        CHECK(result.warnings.count == 1 &&
+              strstr(result.warnings.items[0], "在线封面获取失败") != NULL);
+        CHECK(g_cover_mock_calls == 2);
+        if (result.path) DeleteFileW(result.path);
+        ncm_result_free(&result);
+        ncm_track_meta_free(&task.metadata);
+        RemoveDirectoryW(out_dir);
+    }
+
+    /* 7) 转换：--no-cover（不内嵌）+ 导出独立封面 → 仍联网获取并导出同目录同名图片，音频不内嵌 */
+    {
+        _snwprintf(out_dir, MAX_PATH - 1, L"%s\\out_c", dir);
+        out_dir[MAX_PATH - 1] = 0;
+        CreateDirectoryW(out_dir, NULL);
+        const cover_route routes[] = {
+            {"p1.music.126.net/album.jpg", 200, jpeg_cover, sizeof(jpeg_cover)},
+        };
+        cover_mock_set(routes, 1);
+        ncm_task task;
+        memset(&task, 0, sizeof(task));
+        task.id = 1;
+        task.index = 1;
+        task.source = source;
+        task.input_root = dir;
+        task.audio_format = "mp3";
+        task.audio_size = audio.len;
+        fill_test_meta(&task.metadata, "在线歌", "在线歌手");
+        free(task.metadata.cover_url);
+        task.metadata.cover_url = ncm_strdup("http://p1.music.126.net/album.jpg");
+        ncm_options opt;
+        ncm_options_default(&opt);
+        opt.cover = 0;
+        opt.export_cover = 1;
+        ncm_result result;
+        char err[512] = {0};
+        CHECK(ncm_convert_one(&task, &opt, out_dir, NULL, NULL, NULL, NULL, &result, err,
+                              sizeof(err)) == 0);
+        CHECK(result.warnings.count == 0 && g_cover_mock_calls == 1);
+        if (result.path) {
+            size_t out_len = 0;
+            uint8_t *out_data = slurp_file(result.path, &out_len);
+            CHECK(out_data && !bytes_contains(out_data, out_len, jpeg_cover, sizeof(jpeg_cover)));
+            free(out_data);
+            wchar_t *cover_path = ncm_plan_companion(result.path, ".jpg");
+            CHECK(cover_path && wide_file_equals(cover_path, jpeg_cover, sizeof(jpeg_cover)));
+            if (cover_path) DeleteFileW(cover_path);
+            free(cover_path);
+            DeleteFileW(result.path);
+        }
+        ncm_result_free(&result);
+        ncm_track_meta_free(&task.metadata);
+        RemoveDirectoryW(out_dir);
+    }
+
+    /* 8) 转换：--no-cover 且不导出独立封面 → 不需要封面，不触发联网 */
+    {
+        _snwprintf(out_dir, MAX_PATH - 1, L"%s\\out_d", dir);
+        out_dir[MAX_PATH - 1] = 0;
+        CreateDirectoryW(out_dir, NULL);
+        cover_mock_set(NULL, 0);
+        ncm_task task;
+        memset(&task, 0, sizeof(task));
+        task.id = 1;
+        task.index = 1;
+        task.source = source;
+        task.input_root = dir;
+        task.audio_format = "mp3";
+        task.audio_size = audio.len;
+        fill_test_meta(&task.metadata, "在线歌", "在线歌手");
+        free(task.metadata.cover_url);
+        task.metadata.cover_url = ncm_strdup("http://p1.music.126.net/album.jpg");
+        ncm_options opt;
+        ncm_options_default(&opt);
+        opt.cover = 0;
+        opt.export_cover = 0;
+        ncm_result result;
+        char err[512] = {0};
+        CHECK(ncm_convert_one(&task, &opt, out_dir, NULL, NULL, NULL, NULL, &result, err,
+                              sizeof(err)) == 0);
+        CHECK(result.warnings.count == 0 && g_cover_mock_calls == 0);
+        if (result.path) DeleteFileW(result.path);
+        ncm_result_free(&result);
+        ncm_track_meta_free(&task.metadata);
+        RemoveDirectoryW(out_dir);
+    }
+
+    /* 9) 转换：有内嵌封面时不联网，直接使用内嵌封面 */
+    {
+        write_file_bytes(source, ncm_inline.data, ncm_inline.len);
+        _snwprintf(out_dir, MAX_PATH - 1, L"%s\\out_e", dir);
+        out_dir[MAX_PATH - 1] = 0;
+        CreateDirectoryW(out_dir, NULL);
+        cover_mock_set(NULL, 0);
+        ncm_task task;
+        memset(&task, 0, sizeof(task));
+        task.id = 1;
+        task.index = 1;
+        task.source = source;
+        task.input_root = dir;
+        task.audio_format = "mp3";
+        task.audio_size = audio.len;
+        fill_test_meta(&task.metadata, "在线歌", "在线歌手");
+        ncm_options opt;
+        ncm_options_default(&opt);
+        ncm_result result;
+        char err[512] = {0};
+        CHECK(ncm_convert_one(&task, &opt, out_dir, NULL, NULL, NULL, NULL, &result, err,
+                              sizeof(err)) == 0);
+        CHECK(result.warnings.count == 0 && g_cover_mock_calls == 0);
+        if (result.path) DeleteFileW(result.path);
+        ncm_result_free(&result);
+        ncm_track_meta_free(&task.metadata);
+        RemoveDirectoryW(out_dir);
+    }
+
+    /* 10) 独立导出封面：必须指定输出目录，否则报错 */
+    {
+        ncm_options opt;
+        ncm_options_default(&opt);
+        wchar_t *path = NULL;
+        char err[256] = {0};
+        CHECK(ncm_export_cover_only(source, NULL, &opt, NULL, 1, dir, &path, err,
+                                    sizeof(err)) != 0);
+        CHECK(strstr(err, "必须指定封面输出目录") != NULL);
+        err[0] = 0;
+        path = NULL;
+        CHECK(ncm_export_cover_only(source, NULL, &opt, L"", 1, dir, &path, err,
+                                    sizeof(err)) != 0);
+        CHECK(strstr(err, "必须指定封面输出目录") != NULL);
+    }
+
+    /* 11) 独立导出封面：有内嵌封面时直接导出（不联网） */
+    {
+        _snwprintf(out_dir, MAX_PATH - 1, L"%s\\out_f", dir);
+        out_dir[MAX_PATH - 1] = 0;
+        CreateDirectoryW(out_dir, NULL);
+        cover_mock_set(NULL, 0);
+        ncm_options opt;
+        ncm_options_default(&opt);
+        wchar_t *path = NULL;
+        char err[256] = {0};
+        CHECK(ncm_export_cover_only(source, NULL, &opt, out_dir, 1, dir, &path, err,
+                                    sizeof(err)) == 0);
+        CHECK(path && wide_file_equals(path, png_cover, png_len));
+        CHECK(g_cover_mock_calls == 0);
+        if (path) DeleteFileW(path);
+        free(path);
+        RemoveDirectoryW(out_dir);
+    }
+
+    /* 12) 独立导出封面：无内嵌封面 → 自动联网获取并导出；失败返回错误 */
+    {
+        write_file_bytes(source, ncm_no_cover.data, ncm_no_cover.len);
+        _snwprintf(out_dir, MAX_PATH - 1, L"%s\\out_g", dir);
+        out_dir[MAX_PATH - 1] = 0;
+        CreateDirectoryW(out_dir, NULL);
+        const cover_route routes[] = {
+            {"p1.music.126.net/album.jpg", 200, jpeg_cover, sizeof(jpeg_cover)},
+        };
+        cover_mock_set(routes, 1);
+        ncm_options opt;
+        ncm_options_default(&opt);
+        wchar_t *path = NULL;
+        char err[256] = {0};
+        CHECK(ncm_export_cover_only(source, NULL, &opt, out_dir, 1, dir, &path, err,
+                                    sizeof(err)) == 0);
+        CHECK(path && wide_file_equals(path, jpeg_cover, sizeof(jpeg_cover)));
+        CHECK(g_cover_mock_calls == 1);
+        if (path) DeleteFileW(path);
+        free(path);
+        RemoveDirectoryW(out_dir);
+
+        _snwprintf(out_dir, MAX_PATH - 1, L"%s\\out_h", dir);
+        out_dir[MAX_PATH - 1] = 0;
+        CreateDirectoryW(out_dir, NULL);
+        cover_mock_set(NULL, 0);
+        path = NULL;
+        err[0] = 0;
+        CHECK(ncm_export_cover_only(source, NULL, &opt, out_dir, 1, dir, &path, err,
+                                    sizeof(err)) != 0);
+        CHECK(path == NULL && strstr(err, "在线封面获取失败") != NULL);
+        RemoveDirectoryW(out_dir);
+    }
+
+    ncm_http_set_handler(NULL);
+    ncm_buf_free(&ncm_no_cover);
+    ncm_buf_free(&ncm_inline);
+    ncm_buf_free(&audio);
+    ncm_buf_free(&png_buf);
+    DeleteFileW(source);
+    RemoveDirectoryW(dir);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -2097,6 +2549,8 @@ int main(void)
     test_convert();
     printf("[test] session\n");
     test_session();
+    printf("[test] online cover\n");
+    test_online_cover();
     printf("core tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

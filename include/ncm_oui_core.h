@@ -41,23 +41,22 @@ void ncm_set_log_callback(ncm_log_cb callback, void *user);
 /* ---------------- 选项（内置默认 + 显式覆盖） ---------------- */
 
 typedef struct ncm_options {
-    int tags;             /* 写入文本标签（默认 1） */
-    int cover;            /* 写入封面（默认 1） */
+    int tags;             /* 写入音乐标签（默认 1） */
+    int cover;            /* 写入音乐封面：内嵌到音频标签（默认 1） */
     int enrich;           /* 保留字段（默认 0） */
     int replace_existing; /* 覆盖已有标签/封面/歌词（默认 0） */
     int save_lyrics;      /* 保存 .lrc（默认 0） */
     int embed_lyrics;     /* 内嵌歌词（默认 0） */
     int translation;      /* 合并译文（默认 0） */
     int romanization;     /* 合并音译（默认 0） */
-    int export_cover;     /* 导出封面（默认 0） */
-    int album_cover;      /* 按专辑名导出封面（默认 0） */
+    int export_cover;     /* 导出独立封面：额外另存图片，转换时跟随音频输出路径（默认 0） */
     int playlist;         /* 生成 M3U8（默认 0） */
     int layout;           /* ncm_layout：0=current 1=source 2=artist_album 3=playlist 4=custom */
     int name_format;      /* 0=title 1=title-artist 2=artist-title */
     int conflict;         /* 0=rename 1=skip 2=overwrite */
     int source_cleanup;   /* 0=keep 1=trash 2=delete */
     const char *template; /* 命名模板（UTF-8）；NULL 使用默认 "{artist}/{album}/{track} - {title}" */
-    const wchar_t *cover_output_dir; /* 保留字段（封面导出目录）；默认 NULL */
+    const wchar_t *cover_output_dir; /* 保留字段（独立导出封面目录）；默认 NULL */
 } ncm_options;
 
 void ncm_options_default(ncm_options *options);
@@ -72,6 +71,7 @@ typedef struct ncm_track_meta {
     char *album;
     char *album_artist; /* 可空字符串 */
     char *year;         /* 可空字符串 */
+    char *cover_url;    /* 在线封面地址（来自元数据 albumPic，可空字符串） */
     unsigned track;     /* 0 表示无 */
     unsigned disc;
     unsigned long long duration_ms;

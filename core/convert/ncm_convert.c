@@ -14,6 +14,7 @@
 #endif
 #include <windows.h>
 
+#include "../cover/ncm_cover.h"
 #include "../json/ncm_json.h"
 #include "../lyrics/ncm_lyrics.h"
 #include "../ncm/ncm.h"
@@ -56,6 +57,7 @@ void ncm_track_meta_free(ncm_track_meta *meta)
     free(meta->album);
     free(meta->album_artist);
     free(meta->year);
+    free(meta->cover_url);
     memset(meta, 0, sizeof(*meta));
 }
 
@@ -111,23 +113,6 @@ static int ensure_dir_wide(const wchar_t *path)
     }
     free(full);
     return ok;
-}
-
-static wchar_t *parent_dir_dup(const wchar_t *path)
-{
-    size_t len = wcslen(path);
-    size_t cut = len;
-    while (cut > 0 && path[cut - 1] != L'\\' && path[cut - 1] != L'/') cut--;
-    while (cut > 1 && (path[cut - 1] == L'\\' || path[cut - 1] == L'/') &&
-           !(cut == 3 && path[1] == L':')) {
-        cut--;
-    }
-    if (cut == 0) cut = len;
-    wchar_t *out = (wchar_t *)malloc((cut + 1) * sizeof(wchar_t));
-    if (!out) return NULL;
-    memcpy(out, path, cut * sizeof(wchar_t));
-    out[cut] = 0;
-    return out;
 }
 
 static char *file_name_utf8(const wchar_t *path)
@@ -240,6 +225,8 @@ static void track_meta_build(const ncm_metadata *ncm, ncm_track_meta *out)
     out->album_artist = album_artist ? album_artist : ncm_strdup("");
     char *year = root ? ncm_json_text(ncm_json_get(root, "year")) : NULL;
     out->year = year ? year : ncm_strdup("");
+    char *cover_url = root ? ncm_json_text(ncm_json_get(root, "albumPic")) : NULL;
+    out->cover_url = cover_url ? cover_url : ncm_strdup("");
     if (root) {
         out->song_id = ncm_json_u64(ncm_json_get(root, "musicId"));
         out->album_id = ncm_json_u64(ncm_json_get(root, "albumId"));
@@ -258,6 +245,7 @@ static void track_meta_empty(ncm_track_meta *meta)
     meta->album = ncm_strdup("");
     meta->album_artist = ncm_strdup("");
     meta->year = ncm_strdup("");
+    meta->cover_url = ncm_strdup("");
 }
 
 int ncm_task_fill_meta(const wchar_t *source, char **out_format,
@@ -439,6 +427,26 @@ int ncm_convert_one(const ncm_task *task, const ncm_options *options,
         goto cleanup;
     }
 
+    /* 1.5 无内嵌封面时自动联网获取网易云封面（albumPic → 公开详情接口）；
+     * 失败不中断转换，仅追加 WARN 警告。 */
+    if (needs_cover && decoded.cover_len == 0) {
+        uint8_t *online = NULL;
+        size_t online_len = 0;
+        char online_format[16] = {0};
+        char cover_err[256] = {0};
+        if (ncm_cover_fetch_online(task->metadata.cover_url, task->metadata.song_id, &online,
+                                   &online_len, online_format, sizeof(online_format), cover_err,
+                                   sizeof(cover_err)) == 0) {
+            free(decoded.cover);
+            decoded.cover = online;
+            decoded.cover_len = online_len;
+            snprintf(decoded.cover_format, sizeof(decoded.cover_format), "%s", online_format);
+        } else {
+            ncm_warnings_push(&warnings, "在线封面获取失败：%s",
+                              cover_err[0] ? cover_err : "未知错误");
+        }
+    }
+
     /* 2. 歌词 */
     if (options->save_lyrics || options->embed_lyrics) {
         ncm_lyrics_options lopt;
@@ -507,7 +515,7 @@ int ncm_convert_one(const ncm_task *task, const ncm_options *options,
     /* 4. 伴随文件冲突列表 */
     const char *companions[2];
     size_t companion_count = 0;
-    if (options->export_cover && !options->album_cover) {
+    if (options->export_cover) {
         const char *cext = cover_extension_for(decoded.cover_format);
         if (cext[0]) companions[companion_count++] = cext;
     }
@@ -559,47 +567,11 @@ int ncm_convert_one(const ncm_task *task, const ncm_options *options,
         }
     }
 
-    /* 7. 导出封面 */
+    /* 7. 导出独立封面（附加项：与音频输出同目录、同主文件名，扩展名按图片格式） */
     if (options->export_cover) {
         const char *cext = cover_extension_for(decoded.cover_format);
         if (cext[0] && decoded.cover_len > 0) {
-            wchar_t *cover_path = NULL;
-            if (options->album_cover) {
-                wchar_t *parent = parent_dir_dup(saved_path);
-                const char *album_name = blank_utf8(task->metadata.album) ? "cover"
-                                                                          : task->metadata.album;
-                char *safe = ncm_plan_safe_name(album_name);
-                if (parent && safe) {
-                    ncm_buf name;
-                    ncm_buf_init(&name);
-                    ncm_buf_append_str(&name, safe);
-                    if (task->metadata.album_id > 0) {
-                        ncm_buf_printf(&name, "_%llu",
-                                       (unsigned long long)task->metadata.album_id);
-                    }
-                    ncm_buf_append_str(&name, cext);
-                    char *fname = ncm_buf_cstr(&name);
-                    if (fname) {
-                        wchar_t *fname_w = ncm_utf8_to_wide(fname);
-                        if (fname_w) {
-                            size_t plen = wcslen(parent), flen = wcslen(fname_w);
-                            cover_path = (wchar_t *)malloc((plen + 1 + flen + 1) * sizeof(wchar_t));
-                            if (cover_path) {
-                                memcpy(cover_path, parent, plen * sizeof(wchar_t));
-                                cover_path[plen] = L'\\';
-                                memcpy(cover_path + plen + 1, fname_w,
-                                       (flen + 1) * sizeof(wchar_t));
-                            }
-                            free(fname_w);
-                        }
-                    }
-                    ncm_buf_free(&name);
-                }
-                free(safe);
-                free(parent);
-            } else {
-                cover_path = ncm_plan_companion(saved_path, cext);
-            }
+            wchar_t *cover_path = ncm_plan_companion(saved_path, cext);
             if (cover_path) {
                 wchar_t *written = NULL;
                 char aerr[512] = {0};
@@ -653,21 +625,18 @@ int ncm_export_cover_only(const wchar_t *source, const ncm_track_meta *metadata,
                           char *err, size_t err_cap)
 {
     if (out_path) *out_path = NULL;
-    if (!source || !options || !output_directory || !out_path) {
+    if (!source || !options || !out_path) {
         ncm_set_error(err, err_cap, "导出封面参数无效");
         return -1;
     }
-    ncm_buf cover;
-    ncm_buf_init(&cover);
-    if (ncm_cover_data(source, &cover, err, err_cap) != 0) {
-        ncm_buf_free(&cover);
+    if (!output_directory || !output_directory[0]) {
+        ncm_set_error(err, err_cap, "必须指定封面输出目录");
         return -1;
     }
     ncm_inspection insp;
     ncm_inspect(source, &insp);
     if (!insp.has_metadata) {
         ncm_inspection_free(&insp);
-        ncm_buf_free(&cover);
         ncm_set_error(err, err_cap, "此文件没有可导出的封面");
         return -1;
     }
@@ -687,10 +656,43 @@ int ncm_export_cover_only(const wchar_t *source, const ncm_track_meta *metadata,
                                          ? base->album_artist
                                          : found.album_artist);
     merged.year = ncm_strdup((base->year && base->year[0]) ? base->year : found.year);
+    merged.cover_url = ncm_strdup((base->cover_url && base->cover_url[0])
+                                      ? base->cover_url
+                                      : (found.cover_url ? found.cover_url : ""));
     merged.track = base->track ? base->track : found.track;
     merged.disc = base->disc ? base->disc : found.disc;
     merged.duration_ms = base->duration_ms ? base->duration_ms : found.duration_ms;
     ncm_track_meta_free(&found);
+
+    ncm_buf cover;
+    ncm_buf_init(&cover);
+    char inline_err[256] = {0};
+    if (ncm_cover_data(source, &cover, inline_err, sizeof(inline_err)) != 0 || cover.len == 0) {
+        /* 无内嵌封面：自动联网获取（albumPic → 网易云公开详情接口） */
+        ncm_buf_free(&cover);
+        ncm_buf_init(&cover);
+        uint8_t *online = NULL;
+        size_t online_len = 0;
+        char online_format[16] = {0};
+        char cover_err[256] = {0};
+        if (ncm_cover_fetch_online(merged.cover_url, merged.song_id, &online, &online_len,
+                                   online_format, sizeof(online_format), cover_err,
+                                   sizeof(cover_err)) != 0) {
+            ncm_set_error(err, err_cap, "此文件没有可导出的封面，在线封面获取失败：%s",
+                          cover_err[0] ? cover_err : "未知错误");
+            ncm_track_meta_free(&merged);
+            ncm_buf_free(&cover);
+            return -1;
+        }
+        if (ncm_buf_append(&cover, online, online_len) != 0) {
+            free(online);
+            ncm_set_error(err, err_cap, "内存不足");
+            ncm_track_meta_free(&merged);
+            ncm_buf_free(&cover);
+            return -1;
+        }
+        free(online);
+    }
 
     const char *format = ncm_detect_cover_format(cover.data, cover.len);
     const char *extension = cover_extension_for(format);
@@ -720,39 +722,6 @@ int ncm_export_cover_only(const wchar_t *source, const ncm_track_meta *metadata,
         ncm_track_meta_free(&merged);
         ncm_buf_free(&cover);
         return -1;
-    }
-    if (options->album_cover) {
-        wchar_t *parent = parent_dir_dup(desired);
-        const char *album_name = blank_utf8(merged.album) ? "cover" : merged.album;
-        char *safe = ncm_plan_safe_name(album_name);
-        if (parent && safe) {
-            ncm_buf name;
-            ncm_buf_init(&name);
-            ncm_buf_append_str(&name, safe);
-            if (merged.album_id > 0) {
-                ncm_buf_printf(&name, "_%llu", (unsigned long long)merged.album_id);
-            }
-            ncm_buf_append_str(&name, extension);
-            char *fname = ncm_buf_cstr(&name);
-            if (fname) {
-                wchar_t *fname_w = ncm_utf8_to_wide(fname);
-                if (fname_w) {
-                    size_t plen = wcslen(parent), flen = wcslen(fname_w);
-                    wchar_t *joined = (wchar_t *)malloc((plen + 1 + flen + 1) * sizeof(wchar_t));
-                    if (joined) {
-                        memcpy(joined, parent, plen * sizeof(wchar_t));
-                        joined[plen] = L'\\';
-                        memcpy(joined + plen + 1, fname_w, (flen + 1) * sizeof(wchar_t));
-                        free(desired);
-                        desired = joined;
-                    }
-                    free(fname_w);
-                }
-            }
-            ncm_buf_free(&name);
-        }
-        free(safe);
-        free(parent);
     }
     ncm_track_meta_free(&merged);
     char aerr[512] = {0};

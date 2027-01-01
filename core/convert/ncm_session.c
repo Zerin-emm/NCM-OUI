@@ -394,6 +394,7 @@ ncm_session *ncm_session_start(const ncm_task *tasks, size_t count, const wchar_
         dst->metadata.album = cdup_core(src->metadata.album);
         dst->metadata.album_artist = cdup_core(src->metadata.album_artist);
         dst->metadata.year = cdup_core(src->metadata.year);
+        dst->metadata.cover_url = cdup_core(src->metadata.cover_url);
         dst->metadata.track = src->metadata.track;
         dst->metadata.disc = src->metadata.disc;
         dst->metadata.duration_ms = src->metadata.duration_ms;
