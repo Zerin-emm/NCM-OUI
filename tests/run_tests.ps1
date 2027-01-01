@@ -1,10 +1,11 @@
 # NCM-OUI 测试统一入口：CMake 构建（可选）→ core 单元测试（ctest：core_tests、dll_demo）
-# → 真实样本 golden 对拍 → CLI 端到端测试。
-# 用法：pwsh -File tests/run_tests.ps1 [-SkipBuild] [-SkipGolden] [-SkipCli] [-BuildPreset windows-release]
+# → 真实样本 golden 对拍 → CLI 端到端测试 → GUI 无交互冒烟测试。
+# 用法：pwsh -File tests/run_tests.ps1 [-SkipBuild] [-SkipGolden] [-SkipCli] [-SkipGui] [-BuildPreset windows-release]
 param(
     [switch]$SkipBuild,
     [switch]$SkipGolden,
     [switch]$SkipCli,
+    [switch]$SkipGui,
     [string]$BuildPreset = 'windows-release'
 )
 
@@ -78,6 +79,20 @@ if (-not $SkipCli) {
     }
     else {
         Write-Host '[SKIP] CLI 端到端测试（缺少 NCM-OUI-CLI.exe）'
+    }
+}
+
+if (-not $SkipGui) {
+    $gui = Join-Path $repoRoot "build\$BuildPreset\Release\NCM-OUI.exe"
+    if (Test-Path -LiteralPath $gui) {
+        Write-Host '== GUI 冒烟测试 =='
+        & (Join-Path $repoRoot 'tests\gui_tests.ps1') -Gui $gui
+        if ($LASTEXITCODE -ne 0) {
+            $failed++
+        }
+    }
+    else {
+        Write-Host '[SKIP] GUI 冒烟测试（缺少 NCM-OUI.exe）'
     }
 }
 

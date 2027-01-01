@@ -2,6 +2,10 @@ cmake_minimum_required(VERSION 3.21)
 
 project(NCM_OUI VERSION 0.2.0 LANGUAGES C CXX)
 
+if(WIN32)
+    enable_language(RC)
+endif()
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 17)
@@ -54,6 +58,22 @@ set_target_properties(ncm_oui_cli PROPERTIES OUTPUT_NAME "NCM-OUI-CLI")
 set_property(TARGET ncm_oui_cli PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
 target_link_libraries(ncm_oui_cli PRIVATE ncm_oui_core advapi32)
 target_link_options(ncm_oui_cli PRIVATE $<$<CONFIG:Release>:/OPT:REF /OPT:ICF /LTCG>)
+
+# ---------------- GUI（NCM-OUI.exe，C++17 Win32 + Direct2D 自绘） ----------------
+add_executable(ncm_oui_gui WIN32
+    gui/main.cpp
+    gui/app.cpp
+    gui/app_draw.cpp
+    gui/config.cpp
+    gui/ui.cpp
+    gui/app.rc
+)
+set_target_properties(ncm_oui_gui PROPERTIES OUTPUT_NAME "NCM-OUI")
+target_compile_definitions(ncm_oui_gui PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00 NCM_CURRENT_VERSION="${PROJECT_VERSION}")
+target_compile_options(ncm_oui_gui PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/GR- /EHs-c->)
+set_property(TARGET ncm_oui_gui PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+target_link_libraries(ncm_oui_gui PRIVATE ncm_oui_core d2d1 dwrite user32 gdi32 shell32 ole32 advapi32 psapi)
+target_link_options(ncm_oui_gui PRIVATE $<$<CONFIG:Release>:/OPT:REF /OPT:ICF /LTCG>)
 
 # ---------------- 测试 ----------------
 add_executable(ncm_core_tests tests/core/test_main.c)

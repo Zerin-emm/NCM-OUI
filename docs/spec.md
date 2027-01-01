@@ -127,6 +127,7 @@ void ncm_free(void *ptr);
 - 目录默认：歌曲保存目录缺省为系统「音乐」目录 `\NCM Output`；手动设置后写入配置覆盖默认。封面保存目录缺省不写入配置，独立「导出封面」时每次询问；设置后写入配置、不再询问。
 - 系统集成：`HKCU\Software\Classes\.ncm\shell\NCMOUI.Convert` 传统 verb（名称「通过 NCM-OUI转换」、图标、`MultiSelectModel=Player`）；单实例命名管道（已运行时前置并转交文件）；命令行传入 ncm 路径启动加载；`IFileDialog` 文件/目录选择；打开输出目录；回收站清理。
 - 拖放/右键菜单/单实例均不弹控制台窗口。
+- 自检开关（供自动化冒烟与测试隔离，不影响普通启动）：`--selftest [--convert] [--out FILE] [--config DIR] [路径...]`，隐藏窗口执行扫描（可选转换）后写出报告（`ok/reason/entries/done/skipped/failed/unsupported`）并退出（0 通过；3 无条目；1 失败/超时）；`--config DIR` 等价于设置环境变量 `NCM_OUI_CONFIG_DIR`，用于覆盖配置目录（便携/隔离测试）。
 
 ## 5. 日志策略
 
@@ -141,9 +142,10 @@ void ncm_free(void *ptr);
 
 ## 7. 测试要求
 
-- 统一入口：`tests/run_tests.ps1` → 构建 → ctest（`core_tests`、`dll_demo`）→ golden 对拍（`tests/compare.ps1`）→ CLI e2e（`tests/cli_tests.ps1`）；可 `-SkipBuild` / `-SkipGolden` / `-SkipCli`。
+- 统一入口：`tests/run_tests.ps1` → 构建 → ctest（`core_tests`、`dll_demo`）→ golden 对拍（`tests/compare.ps1`）→ CLI e2e（`tests/cli_tests.ps1`）→ GUI 冒烟（`tests/gui_tests.ps1`）；可 `-SkipBuild` / `-SkipGolden` / `-SkipCli` / `-SkipGui`。
 - 单元测试（core）：`ncm_core_tests` 覆盖 AES/RC4/base64、JSON、NCM 解析与解密、标签（FLAC/ID3v2/WAV）、规划与冲突、歌词（本地 + 在线 mock）、探测、更新检查（mock）、转换、会话与在线封面（路由 mock）。
 - golden 对拍：`tests/fixtures` 共 6 个样本（3 个真实 MP3 + 3 个离线合成 FLAC/WAV/无封面 FLAC，合成容器构成对齐本地真实 NCM 统计）；Rust 旧版 CLI 生成 `tests/golden/golden.json`；比对 audio/tagged/broken 三场景的退出码、文件名集合、音频负载 SHA256（MP3 去 ID3v2、FLAC 去 metadata blocks、WAV 去 ID3 chunk）、`.lrc`/`.m3u8` 文本并交叉校验标签写入未改变音频负载。
 - CLI e2e（`tests/cli_tests.ps1`）：版本/帮助、参数错误（未知选项/子命令/不存在路径 2、空目录 3、非法模板 4）、坏文件 1、`--dry-run`、`--json` 解析与无 `\r`、冲突 skip、参数覆盖（`--no-cover --export-cover --save-lyrics --name-format title`）、`export-cover`（缺 `-o` 报错 2、导出成功、路径/空目录错误）、`info`/`detect`/`config`、`-q`、`--log-file`。Ctrl+C（130）需真实控制台手工验证。
 - DLL demo：`tests/dll-demo.c`（ctest `dll_demo`）覆盖 `ncm_options_default`、`ncm_convert_file`、`ncm_collect_files` + `ncm_task_fill_meta` + 批量会话事件。
-- GUI 冒烟：窗口截图对照现版逐屏；1002 文件批量；黑白主题；右键菜单/单实例；体积与空窗内存达标（GUI ≤1.5MB、CLI ≤500KB、zip ≤1MB、空窗 WorkSet ≤60MB）。
+- GUI 冒烟（`tests/gui_tests.ps1`）：通过 `--selftest` 无交互验证样本目录扫描（7 条目、1 不支持）、转换（6 成功且 FLAC/WAV/MP3 产物齐全）、配置文件加载与自定义模板命名（`{title}` 生效）、空目录退出码 3。
+- GUI 人工验证：窗口截图对照现版逐屏；1002 文件批量；浅色/深色主题与下拉切换；右键菜单/单实例转交/拖放；体积与空窗内存达标（GUI ≤1.5MB、CLI ≤500KB、zip ≤1MB、空窗 WorkSet ≤60MB）。
