@@ -5,6 +5,7 @@
 #include <shobjidl.h>
 #include <shellapi.h>
 #include <ole2.h>
+#include <imm.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -628,6 +629,28 @@ LRESULT App::handle_message(UINT msg, WPARAM wp, LPARAM lp)
         on_mouse_wheel((int)GET_WHEEL_DELTA_WPARAM(wp), (float)pt.x / scale_, (float)pt.y / scale_);
         return 0;
     }
+    case WM_IME_STARTCOMPOSITION: {
+        if (std::wstring *field = active_field()) {
+            const int id = focus_field_ == 1 ? 0 : 1;
+            const RectF tr = ui_.field_text_rect_[id];
+            const size_t pos = caret_pos_ <= field->size() ? caret_pos_ : field->size();
+            float cx = tr.l + ui_.text_width(field->substr(0, pos), 13.0f, false) - field_scroll_;
+            if (cx > tr.r - 4.0f) cx = tr.r - 4.0f;
+            if (cx < tr.l) cx = tr.l;
+            POINT pt = {(LONG)(cx * scale_), (LONG)(tr.cy() * scale_)};
+            ClientToScreen(hwnd_, &pt);
+            HIMC himc = ImmGetContext(hwnd_);
+            if (himc) {
+                COMPOSITIONFORM cf;
+                memset(&cf, 0, sizeof(cf));
+                cf.dwStyle = CFS_POINT;
+                cf.ptCurrentPos = pt;
+                ImmSetCompositionWindow(himc, &cf);
+                ImmReleaseContext(hwnd_, himc);
+            }
+        }
+        return 0;
+    }
     case WM_CHAR:
         on_char((wchar_t)wp);
         return 0;
@@ -982,6 +1005,191 @@ void App::toggle_visible_selectable()
 
 /* ================= 鼠标 / 键盘 ================= */
 
+static void clipboard_set_text(HWND hwnd, const std::wstring &text)
+{
+    if (!OpenClipboard(hwnd)) return;
+    EmptyClipboard();
+    const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (mem) {
+        void *p = GlobalLock(mem);
+        if (p) {
+            memcpy(p, text.c_str(), bytes);
+            GlobalUnlock(mem);
+            if (!SetClipboardData(CF_UNICODETEXT, mem)) GlobalFree(mem);
+        } else {
+            GlobalFree(mem);
+        }
+    }
+    CloseClipboard();
+}
+
+static std::wstring clipboard_get_text(HWND hwnd)
+{
+    std::wstring out;
+    if (!OpenClipboard(hwnd)) return out;
+    HANDLE data = GetClipboardData(CF_UNICODETEXT);
+    if (data) {
+        const wchar_t *p = (const wchar_t *)GlobalLock(data);
+        if (p) {
+            for (const wchar_t *q = p; *q && *q != L'\r' && *q != L'\n'; ++q) {
+                if (*q >= 32 && *q != 127) out += *q;
+            }
+            GlobalUnlock(data);
+        }
+    }
+    CloseClipboard();
+    return out;
+}
+
+std::wstring *App::active_field()
+{
+    if (focus_field_ == 1) return &filter_text_;
+    if (focus_field_ == 2 && dialog_ == 1 && draft_.layout == 4) return &draft_.templ;
+    return nullptr;
+}
+
+bool App::has_selection() const
+{
+    if (caret_pos_ == sel_anchor_) return false;
+    const std::wstring *f = nullptr;
+    if (focus_field_ == 1)
+        f = &filter_text_;
+    else if (focus_field_ == 2 && dialog_ == 1 && draft_.layout == 4)
+        f = &draft_.templ;
+    if (!f) return false;
+    const size_t size = f->size();
+    return std::min(caret_pos_, sel_anchor_) <= size && std::max(caret_pos_, sel_anchor_) <= size &&
+           caret_pos_ != sel_anchor_;
+}
+
+size_t App::selection_lo() const
+{
+    return std::min(caret_pos_, sel_anchor_);
+}
+
+size_t App::selection_hi() const
+{
+    return std::max(caret_pos_, sel_anchor_);
+}
+
+void App::delete_selection()
+{
+    std::wstring *f = active_field();
+    if (!f) return;
+    const size_t size = f->size();
+    size_t lo = std::min(std::min(caret_pos_, sel_anchor_), size);
+    size_t hi = std::min(std::max(caret_pos_, sel_anchor_), size);
+    if (hi > lo) f->erase(lo, hi - lo);
+    caret_pos_ = lo;
+    sel_anchor_ = lo;
+    if (focus_field_ == 1) table_scroll_ = 0.0f;
+}
+
+size_t App::hit_text_index(const std::wstring &value, float rel_x)
+{
+    if (rel_x <= 0.0f) return 0;
+    size_t lo = 0, hi = value.size();
+    while (lo < hi) {
+        const size_t mid = (lo + hi + 1) / 2;
+        if (ui_.text_width(value.substr(0, mid), 13.0f, false) <= rel_x)
+            lo = mid;
+        else
+            hi = mid - 1;
+    }
+    if (lo < value.size()) {
+        const float w0 = ui_.text_width(value.substr(0, lo), 13.0f, false);
+        const float w1 = ui_.text_width(value.substr(0, lo + 1), 13.0f, false);
+        if (rel_x > (w0 + w1) * 0.5f) return lo + 1;
+    }
+    return lo;
+}
+
+void App::move_tab_focus(bool backwards)
+{
+    struct Item {
+        int action;
+        unsigned long long param;
+    };
+    auto is_focusable = [](int action) {
+        switch (action) {
+        case 0:
+        case ACT_ROW:
+        case ACT_SORT:
+        case ACT_MASK:
+        case ACT_ROW_CHECK:
+        case ACT_SELECT_ALL:
+        case ACT_FILTER:
+        case ACT_FILTER_CLEAR:
+        case ACT_OPT_TEMPLATE:
+        case ACT_OPT_COMBO:
+        case ACT_COMBO_ITEM:
+        case ACT_MENU_ITEM:
+        case ACT_SCROLL_TABLE:
+        case ACT_SCROLL_OPTIONS:
+            return false;
+        default:
+            return true;
+        }
+    };
+    std::vector<Item> rev;
+    for (auto it = ui_.regions.rbegin(); it != ui_.regions.rend(); ++it) {
+        if (it->action == ACT_MASK) break;
+        if (!is_focusable(it->action)) continue;
+        rev.push_back(Item{it->action, it->param});
+    }
+    std::vector<Item> items;
+    for (auto it = rev.rbegin(); it != rev.rend(); ++it) {
+        bool seen = false;
+        for (const auto &u : items) {
+            if (u.action == it->action && u.param == it->param) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen) items.push_back(*it);
+    }
+    if (items.empty()) return;
+    int cur = -1;
+    if (focus_field_ == 0 && key_focus_action_ != 0) {
+        for (int i = 0; i < (int)items.size(); ++i) {
+            if (items[i].action == key_focus_action_ && items[i].param == key_focus_param_) {
+                cur = i;
+                break;
+            }
+        }
+    }
+    if (cur < 0) {
+        cur = backwards ? (int)items.size() - 1 : 0;
+    } else if (backwards) {
+        cur = (cur - 1 + (int)items.size()) % (int)items.size();
+    } else {
+        cur = (cur + 1) % (int)items.size();
+    }
+    key_focus_action_ = items[cur].action;
+    key_focus_param_ = items[cur].param;
+    focus_field_ = 0;
+    mouse_selecting_ = false;
+    caret_on_ = true;
+    invalidate();
+}
+
+bool App::activate_key_focus()
+{
+    if (key_focus_action_ == 0) return false;
+    for (auto it = ui_.regions.rbegin(); it != ui_.regions.rend(); ++it) {
+        if (it->action == key_focus_action_ && it->param == key_focus_param_) {
+            const int action = key_focus_action_;
+            const unsigned long long param = key_focus_param_;
+            on_action(action, param);
+            return true;
+        }
+    }
+    key_focus_action_ = 0;
+    key_focus_param_ = 0;
+    return false;
+}
+
 void App::begin_scroll_drag(int target, float x, float y)
 {
     const RectF &track = target == 1 ? table_track_ : opt_track_;
@@ -1026,6 +1234,16 @@ void App::on_mouse_move(float x, float y)
 {
     ui_.mx = x;
     ui_.my = y;
+    if (mouse_selecting_) {
+        if (std::wstring *field = active_field()) {
+            const int id = focus_field_ == 1 ? 0 : 1;
+            const float rel_x = x - ui_.field_text_rect_[id].l + field_scroll_;
+            caret_pos_ = hit_text_index(*field, rel_x);
+            caret_on_ = true;
+        }
+        invalidate();
+        return;
+    }
     if (scroll_drag_) {
         update_scroll_drag(x, y);
         invalidate();
@@ -1045,6 +1263,8 @@ void App::on_mouse_down(float x, float y)
 {
     ui_.mx = x;
     ui_.my = y;
+    key_focus_action_ = 0;
+    key_focus_param_ = 0;
     if (open_combo_ >= 0) {
         const Region *r = hit_region(ui_, x, y);
         if (r && r->action == ACT_COMBO_ITEM) {
@@ -1085,15 +1305,30 @@ void App::on_mouse_down(float x, float y)
         invalidate();
         return;
     }
-    if (r->action == ACT_FILTER) {
-        focus_field_ = 1;
-        caret_pos_ = filter_text_.size();
-    } else if (r->action == ACT_OPT_TEMPLATE && dialog_ == 1 && draft_.layout == 4) {
-        focus_field_ = 2;
-        caret_pos_ = draft_.templ.size();
-    } else {
-        focus_field_ = 0;
+    if (r->action == ACT_FILTER || (r->action == ACT_OPT_TEMPLATE && dialog_ == 1 && draft_.layout == 4)) {
+        const int field = r->action == ACT_FILTER ? 1 : 2;
+        std::wstring *text = field == 1 ? &filter_text_ : &draft_.templ;
+        const bool was_same = focus_field_ == field;
+        const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        if (!was_same) {
+            focus_field_ = field;
+            field_scroll_ = 0.0f;
+        }
+        const int id = field == 1 ? 0 : 1;
+        const float rel_x = x - ui_.field_text_rect_[id].l + field_scroll_;
+        caret_pos_ = hit_text_index(*text, rel_x);
+        if (!(shift && was_same)) sel_anchor_ = caret_pos_;
+        mouse_selecting_ = true;
+        caret_on_ = true;
+        ui_.pressed_action = 0;
+        ui_.pressed_param = 0;
+        ui_.mouse_down = true;
+        SetCapture(hwnd_);
+        invalidate();
+        return;
     }
+    focus_field_ = 0;
+    mouse_selecting_ = false;
     ui_.pressed_action = r->action;
     ui_.pressed_param = r->param;
     ui_.mouse_down = true;
@@ -1109,6 +1344,12 @@ void App::on_mouse_up(float x, float y)
         ui_.mouse_down = false;
         ui_.pressed_action = 0;
         ui_.pressed_param = 0;
+        invalidate();
+        return;
+    }
+    if (mouse_selecting_) {
+        mouse_selecting_ = false;
+        ui_.mouse_down = false;
         invalidate();
         return;
     }
@@ -1163,25 +1404,23 @@ void App::on_mouse_wheel(int delta, float x, float y)
 
 void App::on_char(wchar_t ch)
 {
-    if (focus_field_ == 0) return;
-    std::wstring *field = nullptr;
-    if (focus_field_ == 1) {
-        field = &filter_text_;
-    } else if (focus_field_ == 2 && dialog_ == 1) {
-        if (draft_.layout != 4) return;
-        field = &draft_.templ;
-    }
+    std::wstring *field = active_field();
     if (!field) return;
     if (caret_pos_ > field->size()) caret_pos_ = field->size();
     if (ch == 8) {
-        if (caret_pos_ > 0) {
+        if (has_selection()) {
+            delete_selection();
+        } else if (caret_pos_ > 0) {
             field->erase(caret_pos_ - 1, 1);
             caret_pos_--;
+            sel_anchor_ = caret_pos_;
+            if (focus_field_ == 1) table_scroll_ = 0.0f;
         }
-        if (focus_field_ == 1) table_scroll_ = 0.0f;
     } else if (ch >= 32 && ch != 127) {
+        if (has_selection()) delete_selection();
         field->insert(field->begin() + (ptrdiff_t)caret_pos_, ch);
         caret_pos_++;
+        sel_anchor_ = caret_pos_;
         if (focus_field_ == 1) table_scroll_ = 0.0f;
     }
     caret_on_ = true;
@@ -1190,7 +1429,12 @@ void App::on_char(wchar_t ch)
 
 void App::on_key_down(WPARAM key)
 {
-    bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    if (key == VK_TAB) {
+        move_tab_focus(shift);
+        return;
+    }
     if (key == VK_ESCAPE) {
         if (open_combo_ >= 0)
             open_combo_ = -1;
@@ -1198,83 +1442,102 @@ void App::on_key_down(WPARAM key)
             menu_kind_ = 0;
         else if (dialog_ != 0)
             dialog_ = 0;
-        else if (focus_field_ == 1 && !filter_text_.empty()) {
+        else if (key_focus_action_ != 0) {
+            key_focus_action_ = 0;
+            key_focus_param_ = 0;
+        } else if (focus_field_ == 1 && !filter_text_.empty()) {
             filter_text_.clear();
             caret_pos_ = 0;
+            sel_anchor_ = 0;
+            field_scroll_ = 0.0f;
             table_scroll_ = 0.0f;
-            invalidate();
         } else {
             focus_field_ = 0;
+            mouse_selecting_ = false;
         }
         invalidate();
         return;
     }
-    if (key == VK_BACK) {
-        if (focus_field_ != 0) on_char(8);
-        return;
-    }
-    if (focus_field_ != 0) {
-        std::wstring *field = nullptr;
-        if (focus_field_ == 1)
-            field = &filter_text_;
-        else if (focus_field_ == 2 && dialog_ == 1 && draft_.layout == 4)
-            field = &draft_.templ;
-        if (field) {
-            if (caret_pos_ > field->size()) caret_pos_ = field->size();
-            if (key == VK_LEFT) {
-                if (caret_pos_ > 0) caret_pos_--;
-                caret_on_ = true;
-                invalidate();
-                return;
-            }
-            if (key == VK_RIGHT) {
-                if (caret_pos_ < field->size()) caret_pos_++;
-                caret_on_ = true;
-                invalidate();
-                return;
-            }
-            if (key == VK_HOME) {
-                caret_pos_ = 0;
-                caret_on_ = true;
-                invalidate();
-                return;
-            }
-            if (key == VK_END) {
-                caret_pos_ = field->size();
-                caret_on_ = true;
-                invalidate();
-                return;
-            }
-            if (key == VK_DELETE) {
-                if (caret_pos_ < field->size()) field->erase(caret_pos_, 1);
-                caret_on_ = true;
-                invalidate();
-                return;
-            }
-        }
-    }
-    if (key == VK_RETURN) {
-        if (focus_field_ == 1) {
-            focus_field_ = 0;
+    if (std::wstring *field = active_field()) {
+        if (caret_pos_ > field->size()) caret_pos_ = field->size();
+        if (sel_anchor_ > field->size()) sel_anchor_ = caret_pos_;
+        if (ctrl && key == 'A') {
+            sel_anchor_ = 0;
+            caret_pos_ = field->size();
+            caret_on_ = true;
             invalidate();
+            return;
         }
-        return;
-    }
-    if (ctrl && key == 'V') {
-        if (focus_field_ != 0 && OpenClipboard(hwnd_)) {
-            HANDLE data = GetClipboardData(CF_UNICODETEXT);
-            if (data) {
-                const wchar_t *text = (const wchar_t *)GlobalLock(data);
-                if (text) {
-                    for (const wchar_t *p = text; *p && *p != L'\r' && *p != L'\n'; ++p) {
-                        if (*p >= 32 && *p != 127) on_char(*p);
-                    }
-                    GlobalUnlock(data);
+        if (ctrl && (key == 'C' || key == 'X')) {
+            if (has_selection()) {
+                const size_t lo = std::min(selection_lo(), field->size());
+                const size_t hi = std::min(selection_hi(), field->size());
+                clipboard_set_text(hwnd_, field->substr(lo, hi - lo));
+                if (key == 'X') {
+                    delete_selection();
+                    caret_on_ = true;
+                    invalidate();
                 }
             }
-            CloseClipboard();
+            return;
         }
-        return;
+        if (ctrl && key == 'V') {
+            const std::wstring paste = clipboard_get_text(hwnd_);
+            if (!paste.empty()) {
+                if (has_selection()) delete_selection();
+                if (caret_pos_ > field->size()) caret_pos_ = field->size();
+                field->insert(caret_pos_, paste);
+                caret_pos_ += paste.size();
+                sel_anchor_ = caret_pos_;
+                if (focus_field_ == 1) table_scroll_ = 0.0f;
+                caret_on_ = true;
+                invalidate();
+            }
+            return;
+        }
+        if (key == VK_BACK) {
+            on_char(8);
+            return;
+        }
+        if (key == VK_DELETE) {
+            if (has_selection()) {
+                delete_selection();
+            } else if (caret_pos_ < field->size()) {
+                field->erase(caret_pos_, 1);
+                sel_anchor_ = caret_pos_;
+                if (focus_field_ == 1) table_scroll_ = 0.0f;
+            }
+            caret_on_ = true;
+            invalidate();
+            return;
+        }
+        if (key == VK_LEFT || key == VK_RIGHT || key == VK_HOME || key == VK_END) {
+            size_t target = caret_pos_;
+            if (key == VK_LEFT)
+                target = caret_pos_ > 0 ? caret_pos_ - 1 : 0;
+            else if (key == VK_RIGHT)
+                target = caret_pos_ < field->size() ? caret_pos_ + 1 : field->size();
+            else if (key == VK_HOME)
+                target = 0;
+            else
+                target = field->size();
+            caret_pos_ = target;
+            if (!shift) sel_anchor_ = caret_pos_;
+            caret_on_ = true;
+            invalidate();
+            return;
+        }
+        if (key == VK_RETURN) {
+            if (focus_field_ == 1) {
+                focus_field_ = 0;
+                mouse_selecting_ = false;
+                invalidate();
+            }
+            return;
+        }
+    }
+    if ((key == VK_SPACE || key == VK_RETURN) && key_focus_action_ != 0) {
+        if (activate_key_focus()) return;
     }
 }
 
@@ -1317,12 +1580,17 @@ void App::on_action(int action, unsigned long long param)
     case ACT_FILTER:
         focus_field_ = 1;
         caret_pos_ = filter_text_.size();
+        sel_anchor_ = caret_pos_;
+        key_focus_action_ = 0;
+        key_focus_param_ = 0;
         break;
     case ACT_FILTER_CLEAR:
         filter_text_.clear();
         table_scroll_ = 0.0f;
         focus_field_ = 1;
         caret_pos_ = 0;
+        sel_anchor_ = 0;
+        field_scroll_ = 0.0f;
         break;
     case ACT_CLEAR:
         if (!busy() && !entries_.empty()) clear_entries();

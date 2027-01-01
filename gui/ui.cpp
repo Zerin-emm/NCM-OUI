@@ -314,7 +314,7 @@ void Ui::text(RectF r, const std::wstring &s, float size, uint32_t col, bool bol
 
 float Ui::text_width(const std::wstring &s, float size, bool bold)
 {
-    if (!rt || !dwrite || s.empty()) return 0.0f;
+    if (!dwrite || s.empty()) return 0.0f;
     IDWriteTextFormat *fmt = format(size, bold, 0, false, false);
     if (!fmt) return 0.0f;
     IDWriteTextLayout *layout = nullptr;
@@ -470,6 +470,9 @@ void Ui::button(RectF r, const std::wstring &label, int icon, int kind, bool ena
     }
     text(mkrect(x, r.t, r.r - 4.0f, r.b), label, 13.0f, fg, kind == BTN_PRIMARY, 0, true, true);
     if (enabled) add_region(r, action, param, 1);
+    if (enabled && key_focus_action == action && key_focus_param == param) {
+        stroke_round(mkrect(r.l + 1.0f, r.t + 1.0f, r.r - 1.0f, r.b - 1.0f), 4.0f, pal->primary, 1.5f);
+    }
 }
 
 void Ui::checkbox(RectF box, const std::wstring &label, bool value, bool enabled, int action,
@@ -517,6 +520,9 @@ void Ui::checkbox(RectF box, const std::wstring &label, bool value, bool enabled
     }
     if (enabled) add_region(mkrect(box.l - 2.0f, box.t - 2.0f, box.r + 8.0f + tw + 4.0f, box.b + 2.0f),
                             action, param, 1);
+    if (enabled && key_focus_action == action && key_focus_param == param) {
+        stroke_round(mkrect(box.l - 3.0f, box.t - 3.0f, box.r + 3.0f, box.b + 3.0f), 5.0f, pal->primary, 1.5f);
+    }
 }
 
 float Ui::pill_width(const std::wstring &label, float size)
@@ -567,7 +573,8 @@ void Ui::app_mark(float x, float y, float size)
 }
 
 void Ui::search_box(RectF r, const std::wstring &value, const std::wstring &hint, bool focused,
-                    bool caret_on, int action, unsigned long long param, int clear_action, int caret_pos)
+                    bool caret_on, int action, unsigned long long param, int clear_action, int caret_pos,
+                    float *scroll_x, int sel_start, int sel_end, int field_id)
 {
     const Palette &p = *pal;
     const bool hovered = r.contains(mx, my);
@@ -577,17 +584,47 @@ void Ui::search_box(RectF r, const std::wstring &value, const std::wstring &hint
     icon(ICON_SEARCH, icon_cx, r.cy(), 14.0f, p.muted);
     const float text_l = icon_cx + 7.0f + 2.0f;
     const float text_r = value.empty() ? r.r - 10.0f : r.r - 30.0f;
+    if (field_id >= 0 && field_id < 4) field_text_rect_[field_id] = mkrect(text_l, r.t, text_r, r.b);
+
     if (value.empty()) {
         text(mkrect(text_l, r.t, text_r, r.b), hint, 13.0f, p.muted, false, 0, true, true);
-        if (focused && caret_on && caret_pos == 0) line(text_l, r.t + 7.0f, text_l, r.b - 7.0f, p.text, 1.2f);
+        if (scroll_x) *scroll_x = 0.0f;
+        if (focused && caret_on && (caret_pos <= 0 || caret_pos < 0))
+            line(text_l, r.t + 7.0f, text_l, r.b - 7.0f, p.text, 1.2f);
     } else {
-        text(mkrect(text_l, r.t, text_r, r.b), value, 13.0f, p.text, false, 0, false, true);
+        const float total_w = text_width(value, 13.0f, false);
+        const float view_w = std::max(1.0f, text_r - text_l);
+        float sc = scroll_x ? *scroll_x : 0.0f;
+        if (focused && caret_pos >= 0) {
+            size_t pos = (size_t)caret_pos <= value.size() ? (size_t)caret_pos : value.size();
+            const float cx = text_width(value.substr(0, pos), 13.0f, false);
+            if (cx - sc > view_w - 2.0f) sc = cx - (view_w - 2.0f);
+            if (cx - sc < 0.0f) sc = cx;
+        }
+        const float max_scroll = std::max(0.0f, total_w - view_w);
+        if (sc < 0.0f) sc = 0.0f;
+        if (sc > max_scroll) sc = max_scroll;
+        if (scroll_x) *scroll_x = sc;
+
+        push_clip(mkrect(text_l, r.t + 1.0f, text_r, r.b - 1.0f));
+        if (sel_start >= 0 && sel_end > sel_start) {
+            const size_t s0 = (size_t)sel_start <= value.size() ? (size_t)sel_start : value.size();
+            const size_t s1 = (size_t)sel_end <= value.size() ? (size_t)sel_end : value.size();
+            if (s1 > s0) {
+                const float x0 = text_l - sc + text_width(value.substr(0, s0), 13.0f, false);
+                const float x1 = text_l - sc + text_width(value.substr(0, s1), 13.0f, false);
+                fill_rect(mkrect(x0, r.t + 5.0f, x1, r.b - 5.0f), p.selection);
+            }
+        }
+        text(mkrect(text_l - sc, r.t, text_l - sc + total_w + 4.0f, r.b), value, 13.0f, p.text, false, 0, false,
+             true);
         if (caret_on) {
             size_t pos = caret_pos >= 0 && (size_t)caret_pos <= value.size() ? (size_t)caret_pos : value.size();
-            float tw = text_width(value.substr(0, pos), 13.0f, false);
-            if (tw > text_r - text_l) tw = text_r - text_l;
-            line(text_l + tw, r.t + 7.0f, text_l + tw, r.b - 7.0f, p.text, 1.2f);
+            const float cx = text_l - sc + text_width(value.substr(0, pos), 13.0f, false);
+            line(cx, r.t + 7.0f, cx, r.b - 7.0f, p.text, 1.2f);
         }
+        pop_clip();
+
         RectF cr = mkrect(r.r - 26.0f, r.cy() - 9.0f, r.r - 8.0f, r.cy() + 9.0f);
         const bool chot = is_hot(clear_action, param);
         const uint32_t ccol = chot ? p.text : p.muted;
@@ -602,7 +639,8 @@ void Ui::search_box(RectF r, const std::wstring &value, const std::wstring &hint
 }
 
 void Ui::text_input(RectF r, const std::wstring &value, const std::wstring &hint, bool enabled,
-                    bool focused, bool caret_on, int caret_pos)
+                    bool focused, bool caret_on, int caret_pos, float *scroll_x, int sel_start,
+                    int sel_end, int field_id)
 {
     const Palette &p = *pal;
     const bool hovered = enabled && r.contains(mx, my);
@@ -612,26 +650,46 @@ void Ui::text_input(RectF r, const std::wstring &value, const std::wstring &hint
     stroke_round(r, 4.0f, border, 1.0f);
     line(r.l + 1.0f, r.b - 0.5f, r.r - 1.0f, r.b - 0.5f, enabled ? p.border_strong : p.border_subtle, 1.0f);
     const RectF inner = mkrect(r.l + 10.0f, r.t + 3.0f, r.r - 10.0f, r.b - 3.0f);
+    if (field_id >= 0 && field_id < 4) field_text_rect_[field_id] = inner;
     if (value.empty()) {
-        text(mkrect(inner.l, inner.t, inner.r, inner.b), hint, 13.0f, enabled ? p.disabled : p.muted, false,
-             0, true, true);
+        text(mkrect(inner.l, inner.t, inner.r, inner.b), hint, 13.0f, enabled ? p.disabled : p.muted, false, 0,
+             true, true);
+        if (scroll_x) *scroll_x = 0.0f;
+        if (focused && caret_on && enabled && (caret_pos <= 0 || caret_pos < 0))
+            line(inner.l, inner.t + 4.0f, inner.l, inner.b - 4.0f, p.text, 1.2f);
     } else {
-        const float maxw = inner.w();
-        std::wstring shown = value;
-        float total = text_width(value, 13.0f, false);
-        if (total > maxw) {
-            size_t cut = 0;
-            while (cut < shown.size() && text_width(shown.substr(cut), 13.0f, false) > maxw) cut++;
-            shown = shown.substr(cut);
+        const float total_w = text_width(value, 13.0f, false);
+        const float view_w = std::max(1.0f, inner.w());
+        float sc = scroll_x ? *scroll_x : 0.0f;
+        if (focused && enabled && caret_pos >= 0) {
+            size_t pos = (size_t)caret_pos <= value.size() ? (size_t)caret_pos : value.size();
+            const float cx = text_width(value.substr(0, pos), 13.0f, false);
+            if (cx - sc > view_w - 2.0f) sc = cx - (view_w - 2.0f);
+            if (cx - sc < 0.0f) sc = cx;
         }
-        text(mkrect(inner.l, inner.t, inner.r, inner.b), shown, 13.0f, enabled ? p.text : p.disabled, false, 0,
-             false, true);
-        if (focused && caret_on) {
+        const float max_scroll = std::max(0.0f, total_w - view_w);
+        if (sc < 0.0f) sc = 0.0f;
+        if (sc > max_scroll) sc = max_scroll;
+        if (scroll_x) *scroll_x = sc;
+
+        push_clip(mkrect(inner.l, inner.t + 1.0f, inner.r, inner.b - 1.0f));
+        if (enabled && focused && sel_start >= 0 && sel_end > sel_start) {
+            const size_t s0 = (size_t)sel_start <= value.size() ? (size_t)sel_start : value.size();
+            const size_t s1 = (size_t)sel_end <= value.size() ? (size_t)sel_end : value.size();
+            if (s1 > s0) {
+                const float x0 = inner.l - sc + text_width(value.substr(0, s0), 13.0f, false);
+                const float x1 = inner.l - sc + text_width(value.substr(0, s1), 13.0f, false);
+                fill_rect(mkrect(x0, inner.t + 1.0f, x1, inner.b - 1.0f), p.selection);
+            }
+        }
+        text(mkrect(inner.l - sc, inner.t, inner.l - sc + total_w + 4.0f, inner.b), value, 13.0f,
+             enabled ? p.text : p.disabled, false, 0, false, true);
+        if (focused && enabled && caret_on) {
             size_t pos = caret_pos >= 0 && (size_t)caret_pos <= value.size() ? (size_t)caret_pos : value.size();
-            float tw = text_width(value.substr(0, pos), 13.0f, false);
-            if (tw > maxw) tw = maxw;
-            line(inner.l + tw, inner.t + 4.0f, inner.l + tw, inner.b - 4.0f, p.text, 1.2f);
+            const float cx = inner.l - sc + text_width(value.substr(0, pos), 13.0f, false);
+            line(cx, inner.t + 4.0f, cx, inner.b - 4.0f, p.text, 1.2f);
         }
+        pop_clip();
     }
     if (focused) line(r.l + 1.0f, r.b - 1.0f, r.r - 1.0f, r.b - 1.0f, p.primary, 2.0f);
 }

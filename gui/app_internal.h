@@ -288,6 +288,14 @@ public:
     void on_mouse_wheel(int delta, float x, float y);
     void begin_scroll_drag(int target, float x, float y);
     void update_scroll_drag(float x, float y);
+    std::wstring *active_field();
+    bool has_selection() const;
+    size_t selection_lo() const;
+    size_t selection_hi() const;
+    void delete_selection();
+    size_t hit_text_index(const std::wstring &value, float rel_x);
+    void move_tab_focus(bool backwards);
+    bool activate_key_focus();
     void on_char(wchar_t ch);
     void on_key_down(WPARAM key);
     void drain_inbox();
@@ -403,6 +411,11 @@ public:
     std::wstring filter_text_;
     int focus_field_ = 0;
     size_t caret_pos_ = 0;
+    size_t sel_anchor_ = 0;
+    float field_scroll_ = 0.0f;
+    bool mouse_selecting_ = false;
+    int key_focus_action_ = 0;
+    unsigned long long key_focus_param_ = 0;
     bool caret_on_ = true;
     float table_scroll_ = 0.0f;
     int scanning_jobs_ = 0;

@@ -146,12 +146,19 @@ public:
     /* 文本框（自绘 Fluent 风格）与 Tooltip */
     void search_box(RectF r, const std::wstring &value, const std::wstring &hint, bool focused,
                     bool caret_on, int action, unsigned long long param, int clear_action,
-                    int caret_pos = -1);
+                    int caret_pos = -1, float *scroll_x = nullptr, int sel_start = -1, int sel_end = -1,
+                    int field_id = 0);
     void text_input(RectF r, const std::wstring &value, const std::wstring &hint, bool enabled,
-                    bool focused, bool caret_on, int caret_pos = -1);
+                    bool focused, bool caret_on, int caret_pos = -1, float *scroll_x = nullptr,
+                    int sel_start = -1, int sel_end = -1, int field_id = 1);
     void tooltip(RectF r, const std::wstring &text);
     void clear_tooltips();
     void draw_tooltip(float client_w, float client_h);
+
+    /* 键盘焦点与文本输入命中区（由绘制阶段记录，供鼠标定位光标使用） */
+    RectF field_text_rect_[4] = {};
+    int key_focus_action = 0;
+    unsigned long long key_focus_param = 0;
 
 private:
     IDWriteTextFormat *format(float size, bool bold, int align, bool vcenter, bool trim);

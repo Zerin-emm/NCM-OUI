@@ -58,6 +58,8 @@ void App::paint()
     rt_->BeginDraw();
     rt_->SetTransform(D2D1::Matrix3x2F::Identity());
     ui_.begin(rt_, d2d_, dwrite_, &pal, scale_);
+    ui_.key_focus_action = key_focus_action_;
+    ui_.key_focus_param = key_focus_param_;
     rt_->Clear(ui_.color(pal.window));
     draw_all();
     ui_.end();
@@ -126,6 +128,8 @@ void App::draw_header(float w)
             ui_.fill_round(mkrect(tab.cx() - uw * 0.5f, tab.b - 4.0f, tab.cx() + uw * 0.5f, tab.b - 1.0f), 1.5f,
                            p.primary);
         }
+        if (key_focus_action_ == ACT_TAB_CONVERT && key_focus_param_ == 0)
+            ui_.stroke_round(tab.inset(2.0f, 2.0f), 4.0f, p.primary, 1.5f);
         ui_.add_region(tab, ACT_TAB_CONVERT, 0);
     }
 
@@ -134,6 +138,8 @@ void App::draw_header(float w)
         const bool hot = ui_.is_hot(action, 0);
         if (hot) ui_.fill_round(r, 4.0f, p.hover);
         ui_.icon(icon, r.cx(), r.cy(), 16.0f, hot ? p.text : p.muted);
+        if (key_focus_action_ == action && key_focus_param_ == 0)
+            ui_.stroke_round(r, 4.0f, p.primary, 1.5f);
         ui_.add_region(r, action, 0, 1);
         ui_.tooltip(r, tip);
     };
@@ -198,8 +204,14 @@ void App::draw_toolbar(RectF card)
     if (has_rows) {
         const float fw = 170.0f;
         RectF fr = mkrect(rx - fw, y, rx, y + bh);
-        ui_.search_box(fr, filter_text_, L"筛选文件…", focus_field_ == 1, caret_on_, ACT_FILTER, 0,
-                       ACT_FILTER_CLEAR, focus_field_ == 1 ? (int)caret_pos_ : -1);
+        const bool ffocus = focus_field_ == 1;
+        int sel_lo = -1, sel_hi = -1;
+        if (ffocus && has_selection()) {
+            sel_lo = (int)selection_lo();
+            sel_hi = (int)selection_hi();
+        }
+        ui_.search_box(fr, filter_text_, L"筛选文件…", ffocus, caret_on_, ACT_FILTER, 0, ACT_FILTER_CLEAR,
+                       ffocus ? (int)caret_pos_ : -1, ffocus ? &field_scroll_ : nullptr, sel_lo, sel_hi, 0);
     }
 }
 
@@ -833,8 +845,13 @@ void App::draw_options_dialog(float w, float h)
         const bool enabled = draft_.layout == 4;
         const bool focused = enabled && focus_field_ == 2;
         RectF ir = mkrect(x, yy, x + 360.0f, yy + row_h);
+        int sel_lo = -1, sel_hi = -1;
+        if (focused && has_selection()) {
+            sel_lo = (int)selection_lo();
+            sel_hi = (int)selection_hi();
+        }
         ui_.text_input(ir, draft_.templ, L"{artist}/{album}/{track} - {title}", enabled, focused, caret_on_,
-                       focused ? (int)caret_pos_ : -1);
+                       focused ? (int)caret_pos_ : -1, focused ? &field_scroll_ : nullptr, sel_lo, sel_hi, 1);
         if (enabled) ui_.add_region(ir, ACT_OPT_TEMPLATE, 0);
         ui_.tooltip(ir, L"可用字段：{artist} {albumArtist} {album} {title} {track} {disc} {index} {id} {quality} {format}");
         cur += row_h + 8.0f + 2.0f;

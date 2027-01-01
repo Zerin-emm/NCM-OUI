@@ -72,7 +72,7 @@ set_target_properties(ncm_oui_gui PROPERTIES OUTPUT_NAME "NCM-OUI")
 target_compile_definitions(ncm_oui_gui PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00 NCM_CURRENT_VERSION="${PROJECT_VERSION}")
 target_compile_options(ncm_oui_gui PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/GR- /EHs-c->)
 set_property(TARGET ncm_oui_gui PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
-target_link_libraries(ncm_oui_gui PRIVATE ncm_oui_core d2d1 dwrite user32 gdi32 shell32 ole32 advapi32 psapi)
+target_link_libraries(ncm_oui_gui PRIVATE ncm_oui_core d2d1 dwrite user32 gdi32 shell32 ole32 advapi32 psapi imm32)
 target_link_options(ncm_oui_gui PRIVATE $<$<CONFIG:Release>:/OPT:REF /OPT:ICF /LTCG>)
 
 # ---------------- 测试 ----------------
