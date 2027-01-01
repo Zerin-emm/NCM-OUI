@@ -269,7 +269,7 @@ struct ScanShared {
     std::mutex job_mutex;
     std::condition_variable cv;
     std::deque<std::vector<std::wstring>> jobs;
-    bool stop = false;
+    std::atomic<bool> stop{false};
 };
 
 class GuiDropTarget;
@@ -406,7 +406,7 @@ public:
     std::thread scan_thread_;
     HANDLE pipe_ = NULL;
     std::thread pipe_thread_;
-    std::atomic<bool> pipe_stop_{false};
+    HANDLE pipe_stop_event_ = NULL;
 
     std::wstring config_root_;
     GuiSettings settings_;

@@ -180,7 +180,7 @@ void scan_thread_main(std::shared_ptr<Inbox> inbox, std::shared_ptr<ScanShared> 
         {
             std::unique_lock<std::mutex> lock(shared->job_mutex);
             shared->cv.wait(lock, [&] { return shared->stop || !shared->jobs.empty(); });
-            if (shared->stop && shared->jobs.empty()) break;
+            if (shared->stop) break;
             roots = std::move(shared->jobs.front());
             shared->jobs.pop_front();
         }
@@ -193,6 +193,7 @@ void scan_thread_main(std::shared_ptr<Inbox> inbox, std::shared_ptr<ScanShared> 
             collected = list.count;
             log_info(L"扫描发现 %zu 个 NCM 文件", collected);
             for (size_t i = 0; i < list.count; ++i) {
+                if (shared->stop) break;
                 std::wstring source = list.items[i].source ? list.items[i].source : L"";
                 std::wstring input_root = list.items[i].input_root ? list.items[i].input_root : L"";
                 if (source.empty()) continue;
@@ -237,28 +238,77 @@ void scan_thread_main(std::shared_ptr<Inbox> inbox, std::shared_ptr<ScanShared> 
     }
 }
 
-void pipe_thread_main(std::shared_ptr<Inbox> inbox, HANDLE pipe, std::atomic<bool> *stop)
+/* 等待异步管道操作完成；停止事件触发时取消该 OVERLAPPED，保证退出不被阻塞。
+ * 返回 true 表示操作成功完成，false 表示失败或已收到停止信号。 */
+static bool pipe_wait_overlapped(HANDLE pipe, HANDLE io_event, HANDLE stop_event, OVERLAPPED *ov,
+                                 DWORD *transferred)
 {
-    while (!stop->load()) {
-        BOOL ok = ConnectNamedPipe(pipe, NULL);
-        if (!ok) {
-            DWORD err = GetLastError();
-            if (err == ERROR_PIPE_CONNECTED) {
-                ok = TRUE;
+    const HANDLE handles[2] = {io_event, stop_event};
+    const DWORD wait = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+    if (wait == WAIT_OBJECT_0) {
+        DWORD count = 0;
+        if (GetOverlappedResult(pipe, ov, &count, FALSE)) {
+            if (transferred) *transferred = count;
+            return true;
+        }
+        return false;
+    }
+    if (wait == WAIT_OBJECT_0 + 1) {
+        CancelIoEx(pipe, ov);
+        DWORD count = 0;
+        GetOverlappedResult(pipe, ov, &count, TRUE);
+    }
+    return false;
+}
+
+void pipe_thread_main(std::shared_ptr<Inbox> inbox, HANDLE pipe, HANDLE stop_event)
+{
+    HANDLE io_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!io_event) return;
+    for (;;) {
+        if (WaitForSingleObject(stop_event, 0) == WAIT_OBJECT_0) break;
+        OVERLAPPED ov = {};
+        ov.hEvent = io_event;
+        ResetEvent(io_event);
+        BOOL connected = ConnectNamedPipe(pipe, &ov);
+        if (!connected) {
+            const DWORD err = GetLastError();
+            if (err == ERROR_IO_PENDING) {
+                connected = pipe_wait_overlapped(pipe, io_event, stop_event, &ov, NULL);
+                if (!connected && WaitForSingleObject(stop_event, 0) == WAIT_OBJECT_0) break;
+            } else if (err == ERROR_PIPE_CONNECTED) {
+                connected = TRUE;
             } else {
-                if (stop->load()) break;
-                if (err == ERROR_INVALID_HANDLE || err == ERROR_BROKEN_PIPE) break;
-                Sleep(50);
+                if (err == ERROR_NO_DATA) DisconnectNamedPipe(pipe);
+                if (WaitForSingleObject(stop_event, 30) == WAIT_OBJECT_0) break;
                 continue;
             }
         }
-        if (!ok) break;
+        if (!connected) continue;
         std::string data;
-        char buf[4096];
-        DWORD read = 0;
-        while (ReadFile(pipe, buf, sizeof(buf), &read, NULL) && read > 0) data.append(buf, read);
+        for (;;) {
+            if (WaitForSingleObject(stop_event, 0) == WAIT_OBJECT_0) break;
+            char buf[4096];
+            DWORD read = 0;
+            OVERLAPPED rov = {};
+            rov.hEvent = io_event;
+            ResetEvent(io_event);
+            /* 异步模式下 lpNumberOfBytesRead 必须为空，同步完成时字节数取 InternalHigh */
+            BOOL rok = ReadFile(pipe, buf, sizeof(buf), NULL, &rov);
+            if (!rok) {
+                const DWORD err = GetLastError();
+                if (err == ERROR_IO_PENDING) {
+                    rok = pipe_wait_overlapped(pipe, io_event, stop_event, &rov, &read);
+                }
+            } else {
+                read = (DWORD)rov.InternalHigh;
+            }
+            if (!rok || read == 0) break;
+            data.append(buf, read);
+        }
         DisconnectNamedPipe(pipe);
-        if (stop->load()) break;
+        if (WaitForSingleObject(stop_event, 0) == WAIT_OBJECT_0) break;
+        if (data.empty()) continue;
         Incoming msg;
         msg.kind = IN_PIPE_PATHS;
         size_t start = 0;
@@ -273,6 +323,7 @@ void pipe_thread_main(std::shared_ptr<Inbox> inbox, HANDLE pipe, std::atomic<boo
         }
         inbox->push(std::move(msg));
     }
+    CloseHandle(io_event);
 }
 
 void update_thread_main(std::shared_ptr<Inbox> inbox)
@@ -464,27 +515,35 @@ void App::start_threads()
 {
     scan_thread_ = std::thread(scan_thread_main, inbox_, scan_);
     if (pipe_) {
-        HANDLE p = pipe_;
-        pipe_thread_ = std::thread([this, p]() { pipe_thread_main(inbox_, p, &pipe_stop_); });
+        pipe_stop_event_ = CreateEventW(NULL, TRUE, FALSE, NULL);
+        if (pipe_stop_event_) {
+            HANDLE p = pipe_;
+            HANDLE ev = pipe_stop_event_;
+            pipe_thread_ = std::thread(pipe_thread_main, inbox_, p, ev);
+        } else {
+            CloseHandle(pipe_);
+            pipe_ = NULL;
+        }
     }
 }
 
 void App::stop_threads()
 {
     if (scan_) {
-        {
-            std::lock_guard<std::mutex> lock(scan_->job_mutex);
-            scan_->stop = true;
-        }
+        scan_->stop = true;
         scan_->cv.notify_all();
     }
     if (scan_thread_.joinable()) scan_thread_.join();
-    pipe_stop_ = true;
+    if (pipe_stop_event_) SetEvent(pipe_stop_event_);
+    if (pipe_thread_.joinable()) pipe_thread_.join();
+    if (pipe_stop_event_) {
+        CloseHandle(pipe_stop_event_);
+        pipe_stop_event_ = NULL;
+    }
     if (pipe_) {
         CloseHandle(pipe_);
         pipe_ = NULL;
     }
-    if (pipe_thread_.joinable()) pipe_thread_.join();
     if (inbox_) inbox_->hwnd = NULL;
 }
 
