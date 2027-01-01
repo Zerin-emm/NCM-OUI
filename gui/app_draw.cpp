@@ -202,7 +202,8 @@ void App::draw_toolbar(RectF card)
 
     if (has_rows) {
         const float fw = 170.0f;
-        RectF fr = mkrect(rx - fw, y, rx, y + bh);
+        /* 对齐 Rust：导出封面按钮与筛选框之间 add_space(2)，总间距 = item_spacing(8) + 2 */
+        RectF fr = mkrect(rx - 2.0f - fw, y, rx - 2.0f, y + bh);
         const bool ffocus = focus_field_ == 1;
         int sel_lo = -1, sel_hi = -1;
         if (ffocus && has_selection()) {
@@ -287,9 +288,8 @@ void App::draw_table(RectF card, float top)
     float size_x = cover_x + 72.0f;
     float status_x = size_x + 88.0f;
 
-    /* 表头 */
+    /* 表头：仅 surface_soft 底色，无额外下边框（与 Rust 表头列填充一致） */
     ui_.fill_rect(mkrect(card.l + 1.0f, head_t, card.r - 1.0f, head_b), p.surface_soft);
-    ui_.line(card.l + 1.0f, head_b, card.r - 1.0f, head_b, p.border_subtle, 1.0f);
 
     bool any_conv = false, all_sel = true, any_sel = false;
     for (size_t idx : rows) {
@@ -556,7 +556,8 @@ void App::draw_toast(float w)
     const float bw = ui_.text_width(body, 13.0f, false);
     const float box_w = std::min(440.0f, std::max(120.0f, pw + bw + 32.0f));
     RectF r = mkrect(w / 2.0f - box_w / 2.0f, 60.0f, w / 2.0f + box_w / 2.0f, 98.0f);
-    ui_.draw_shadow(r, 8.0f, 12.0f, 4.0f, p.shadow);
+    /* 对齐 Rust toast 阴影：offset (0, 6) + blur 20 */
+    ui_.draw_shadow(r, 8.0f, 20.0f, 6.0f, p.shadow);
     ui_.fill_round(r, 8.0f, p.surface);
     ui_.stroke_round(r, 8.0f, p.border_subtle, 1.0f);
     float tx = r.l + 16.0f;
@@ -634,9 +635,10 @@ void App::draw_combo_popup()
     GetClientRect(hwnd_, &rc);
     const float cw = (float)(rc.right - rc.left) / scale_;
     const float ch = (float)(rc.bottom - rc.top) / scale_;
-    float l = box.l, t = box.b + 4.0f;
+    /* 对齐 egui ComboBox：弹层外框紧贴按钮底边（上方空间不足时翻转到按钮顶边），无额外间隙 */
+    float l = box.l, t = box.b;
     if (l + pop_w > cw - 8.0f) l = cw - 8.0f - pop_w;
-    if (t + pop_h > ch - 8.0f) t = box.t - 4.0f - pop_h;
+    if (t + pop_h > ch - 8.0f) t = box.t - pop_h;
     if (l < 8.0f) l = 8.0f;
     if (t < 8.0f) t = 8.0f;
     RectF pop = mkrect(l, t, l + pop_w, t + pop_h);
@@ -677,8 +679,9 @@ void App::draw_menu()
                                                 L"取消已完成文件的选择", L"取消全部选择"};
     static const wchar_t *const ctx_items[4] = {L"定位输出文件", L"定位源 NCM 文件", L"打开输出目录",
                                                 L"从列表移除"};
-    const wchar_t *const *labels = menu_kind_ == 1 ? sel_items : ctx_items;
-    const int count = menu_kind_ == 1 ? 5 : 4;
+    const bool is_sel = menu_kind_ == 1;
+    const wchar_t *const *labels = is_sel ? sel_items : ctx_items;
+    const int count = is_sel ? 5 : 4;
     bool enabled[6] = {true, true, true, true, true, true};
     if (menu_kind_ == 2) {
         Entry *e = find_entry(menu_entry_);
@@ -690,17 +693,26 @@ void App::draw_menu()
         enabled[3] = !busy();
     }
     const float item_h = 32.0f;
-    const float sep_h = menu_kind_ == 2 ? 9.0f : 0.0f;
-    float menu_w = 208.0f;
-    if (menu_kind_ == 2) {
-        menu_w = 0.0f;
+    const float margin = 4.0f;
+    float menu_w = 0.0f;
+    float gap_y = 0.0f;
+    float sep_h = 0.0f;
+    if (is_sel) {
+        /* Rust selection_menu：Frame(menu_margin=4) 内 set_width(208)，项高 32、纵向 item_spacing 2 */
+        menu_w = 208.0f + margin * 2.0f;
+        gap_y = 2.0f;
+    } else {
+        /* 对齐 egui 原生菜单（set_menu_style：button_padding.x=2，项高 interact_size.y=32，
+         * 纵向 item_spacing=8；separator 占 1px 高并在前后各留 8px 间距，无最小宽度限制） */
         for (int i = 0; i < count; ++i) {
-            float iw = ui_.text_width(labels[i], 13.0f, false) + 28.0f;
+            float iw = ui_.text_width(labels[i], 13.0f, false) + 4.0f;
             if (iw > menu_w) menu_w = iw;
         }
-        if (menu_w < 140.0f) menu_w = 140.0f;
+        menu_w += margin * 2.0f;
+        gap_y = 8.0f;
+        sep_h = 1.0f + 8.0f; /* 分隔线前的 8px 由普通间距提供，线后另补 8px + 1px */
     }
-    const float menu_h = (float)count * item_h + 8.0f + sep_h;
+    const float menu_h = margin * 2.0f + (float)count * item_h + (float)(count - 1) * gap_y + sep_h;
     RECT rc;
     GetClientRect(hwnd_, &rc);
     float cw = (float)(rc.right - rc.left) / scale_;
@@ -717,18 +729,32 @@ void App::draw_menu()
     ui_.draw_shadow(pop, 8.0f, 24.0f, 8.0f, p.shadow);
     ui_.fill_round(pop, 8.0f, p.surface);
     ui_.stroke_round(pop, 8.0f, p.border_subtle, 1.0f);
+    float iy = pop.t + margin;
     for (int i = 0; i < count; ++i) {
         if (menu_kind_ == 2 && i == 3) {
-            const float sy = pop.t + 4.0f + 3.0f * item_h + sep_h * 0.5f;
-            ui_.line(pop.l + 8.0f, sy, pop.r - 8.0f, sy, p.border_subtle, 1.0f);
+            /* egui separator：1px 线，前后各 8px 间距（前一个 8px 来自普通间距） */
+            ui_.line(pop.l + 8.0f, iy + 0.5f, pop.r - 8.0f, iy + 0.5f, p.border_subtle, 1.0f);
+            iy += 1.0f + 8.0f;
         }
-        const float iy = pop.t + 4.0f + (float)i * item_h + (i >= 3 ? sep_h : 0.0f);
-        RectF ir = mkrect(pop.l + 4.0f, iy, pop.r - 4.0f, iy + item_h);
+        RectF ir = mkrect(pop.l + margin, iy, pop.r - margin, iy + item_h);
         const bool hot = enabled[i] && ui_.is_hot(ACT_MENU_ITEM, (unsigned long long)i);
-        if (hot) ui_.fill_round(ir.inset(4.0f, 1.0f), 4.0f, p.hover);
-        ui_.text(mkrect(ir.l + 12.0f, ir.t, ir.r - 8.0f, ir.b), labels[i], 13.0f, enabled[i] ? p.text : p.disabled,
-                 false, 0, true, true);
+        const bool pressed = enabled[i] && ui_.is_pressed(ACT_MENU_ITEM, (unsigned long long)i);
+        if (is_sel) {
+            if (hot) ui_.fill_round(ir.inset(4.0f, 1.0f), 4.0f, p.hover);
+            ui_.text(mkrect(ir.l + 12.0f, ir.t, ir.r - 8.0f, ir.b), labels[i], 13.0f,
+                     enabled[i] ? p.text : p.disabled, false, 0, true, true);
+        } else {
+            /* egui 菜单按钮：悬停/按下整行填充，无边框（set_menu_style 移除 bg_stroke），文本左内边距 2 */
+            if (pressed)
+                ui_.fill_round(ir, 4.0f, p.pressed);
+            else if (hot)
+                ui_.fill_round(ir, 4.0f, p.hover);
+            ui_.text(mkrect(ir.l + 2.0f, ir.t, ir.r - 2.0f, ir.b), labels[i], 13.0f,
+                     enabled[i] ? p.text : p.disabled, false, 0, true, true);
+        }
         ui_.add_region(ir, ACT_MENU_ITEM, (unsigned long long)i, enabled[i] ? 1 : 0);
+        iy += item_h;
+        if (i < count - 1) iy += gap_y;
     }
 }
 
@@ -740,8 +766,8 @@ void App::draw_dialog_mask(float w, float h)
 void App::draw_dialog_frame(RectF r)
 {
     const Palette &p = *ui_.pal;
-    /* 对齐 egui window_shadow：offset (0, 8) + blur 24，使用模糊位图阴影 */
-    ui_.draw_shadow(r, 8.0f, 24.0f, 8.0f, p.shadow);
+    /* 对齐 Rust 弹窗阴影：offset (0, 10) + blur 32，使用模糊位图阴影 */
+    ui_.draw_shadow(r, 8.0f, 32.0f, 10.0f, p.shadow);
     ui_.fill_round(r, 8.0f, p.surface);
     ui_.stroke_round(r, 8.0f, p.border_subtle, 1.0f);
 }
@@ -980,7 +1006,8 @@ void App::draw_options_dialog(float w, float h)
 void App::draw_settings_dialog(float w, float h)
 {
     const Palette &p = *ui_.pal;
-    const float dw = 380.0f;
+    /* 对齐 Rust：Frame 左右内边距各 22，内容区宽 380，总宽 424 */
+    const float dw = 424.0f;
     const bool has_err = !settings_error_.empty();
     const float dh = 18.0f + 22.0f + 14.0f + 32.0f + 14.0f + 18.0f + 2.0f + 16.0f + (has_err ? 20.0f : 0.0f) +
                      16.0f + 32.0f + 16.0f;

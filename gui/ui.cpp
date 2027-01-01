@@ -840,9 +840,18 @@ void Ui::draw_tooltip(float client_w, float client_h)
     for (auto it = tooltips_.rbegin(); it != tooltips_.rend(); ++it) {
         if (!it->rect.contains(mx, my)) continue;
         const Palette &p = *pal;
-        const float tw = text_width(it->text, 12.0f, false);
-        const float w = tw + 16.0f;
-        const float h = 24.0f;
+        /* 对齐 egui Tooltip：使用 Frame::popup 样式（menu_margin 4、menu_rounding 8、
+         * popup_shadow offset(0,8) blur 24、surface + border_subtle），文本 13 号；
+         * egui 默认 tooltip_width = 600，单行超出窗口可用宽度时截断避免溢出 */
+        const float max_text_w = std::max(80.0f, std::min(600.0f, client_w - 16.0f) - 8.0f);
+        std::wstring shown = it->text;
+        float tw = text_width(shown, 13.0f, false);
+        if (tw > max_text_w) {
+            shown = elide_end(shown, 13.0f, false, max_text_w);
+            tw = text_width(shown, 13.0f, false);
+        }
+        const float w = tw + 8.0f;
+        const float h = 26.0f;
         float x = mx + 12.0f;
         float y = my + 20.0f;
         if (x + w > client_w - 4.0f) x = client_w - 4.0f - w;
@@ -850,10 +859,10 @@ void Ui::draw_tooltip(float client_w, float client_h)
         if (x < 4.0f) x = 4.0f;
         if (y < 4.0f) y = 4.0f;
         RectF box = mkrect(x, y, x + w, y + h);
-        fill_round(mkrect(box.l, box.t + 2.0f, box.r, box.b + 2.0f), 4.0f, p.shadow);
-        fill_round(box, 4.0f, p.surface);
-        stroke_round(box, 4.0f, p.border_subtle, 1.0f);
-        text(box, it->text, 12.0f, p.text, false, 1, false, true);
+        draw_shadow(box, 8.0f, 24.0f, 8.0f, p.shadow);
+        fill_round(box, 8.0f, p.surface);
+        stroke_round(box, 8.0f, p.border_subtle, 1.0f);
+        text(box, shown, 13.0f, p.text, false, 1, false, true);
         return;
     }
 }

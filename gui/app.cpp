@@ -1645,7 +1645,7 @@ void App::on_right_click(float x, float y)
     if (dialog_ != 0) return;
     const Region *r = hit_region(ui_, x, y);
     if (r && r->action == ACT_ROW) {
-        selected_id_ = r->param;
+        /* 对齐 Rust egui context_menu：右键不改变当前行选中高亮，仅指定菜单操作目标 */
         menu_kind_ = 2;
         menu_entry_ = r->param;
         menu_x_ = x;
