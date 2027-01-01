@@ -12,13 +12,17 @@ function Get-Sha256Hex {
     }
 }
 
-# 从带标签的音频文件中提取纯音频负载（MP3 去掉 ID3v2 头；FLAC 去掉全部 metadata block）
+# 从带标签的音频文件中提取纯音频负载
+#   MP3  -> 去掉 ID3v2 头
+#   FLAC -> 去掉全部 metadata block
+#   WAV  -> 去掉 RIFF 中的 ID3 / id3 chunk 并重建规范 RIFF 头
 function Get-AudioPayloadBytes {
     param([byte[]]$Bytes)
     if ($null -eq $Bytes) { return [byte[]]@() }
     $n = $Bytes.Length
     if ($n -ge 10 -and $Bytes[0] -eq 0x49 -and $Bytes[1] -eq 0x44 -and $Bytes[2] -eq 0x33) {
-        $size = (($Bytes[6] -band 0x7f) -shl 21) -bor (($Bytes[7] -band 0x7f) -shl 14) -bor (($Bytes[8] -band 0x7f) -shl 7) -bor ($Bytes[9] -band 0x7f)
+        $size = ((([int]$Bytes[6]) -band 0x7f) * 2097152) + ((([int]$Bytes[7]) -band 0x7f) * 16384) +
+            ((([int]$Bytes[8]) -band 0x7f) * 128) + (([int]$Bytes[9]) -band 0x7f)
         $off = 10 + $size
         if ($off -ge $n) { return [byte[]]@() }
         return [byte[]]($Bytes[$off..($n - 1)])
@@ -26,13 +30,41 @@ function Get-AudioPayloadBytes {
     if ($n -ge 4 -and $Bytes[0] -eq 0x66 -and $Bytes[1] -eq 0x4C -and $Bytes[2] -eq 0x61 -and $Bytes[3] -eq 0x43) {
         $off = 4
         while ($off + 4 -le $n) {
-            $h = $Bytes[$off]
-            $len = ($Bytes[$off + 1] -shl 16) -bor ($Bytes[$off + 2] -shl 8) -bor $Bytes[$off + 3]
+            $h = [int]$Bytes[$off]
+            $len = ([int]$Bytes[$off + 1] * 65536) + ([int]$Bytes[$off + 2] * 256) + [int]$Bytes[$off + 3]
             $off += 4 + $len
             if (($h -band 0x80) -ne 0) { break }
         }
         if ($off -ge $n) { return [byte[]]@() }
         return [byte[]]($Bytes[$off..($n - 1)])
+    }
+    if ($n -ge 12 -and $Bytes[0] -eq 0x52 -and $Bytes[1] -eq 0x49 -and $Bytes[2] -eq 0x46 -and $Bytes[3] -eq 0x46 -and
+        $Bytes[8] -eq 0x57 -and $Bytes[9] -eq 0x41 -and $Bytes[10] -eq 0x56 -and $Bytes[11] -eq 0x45) {
+        $kept = New-Object System.Collections.Generic.List[byte]
+        $pos = 12
+        while ($pos + 8 -le $n) {
+            $id = [System.Text.Encoding]::ASCII.GetString($Bytes, $pos, 4)
+            $csize = ([int]$Bytes[$pos + 4]) + ([int]$Bytes[$pos + 5] * 256) +
+                ([int]$Bytes[$pos + 6] * 65536) + ([int]$Bytes[$pos + 7] * 16777216)
+            $payload = $pos + 8
+            if ($csize -lt 0 -or $payload + $csize -gt $n) { break }
+            $total = 8 + $csize + ($csize % 2)
+            if ($pos + $total -gt $n) { $total = $n - $pos }
+            if ($id -ne 'ID3 ' -and $id -ne 'id3 ') {
+                for ($i = 0; $i -lt $total; $i++) { $kept.Add($Bytes[$pos + $i]) }
+            }
+            $pos += $total
+        }
+        $out = New-Object System.Collections.Generic.List[byte]
+        foreach ($c in [System.Text.Encoding]::ASCII.GetBytes('RIFF')) { $out.Add($c) }
+        $riffSize = [int]4 + $kept.Count
+        $out.Add([byte]($riffSize -band 0xFF))
+        $out.Add([byte](($riffSize -shr 8) -band 0xFF))
+        $out.Add([byte](($riffSize -shr 16) -band 0xFF))
+        $out.Add([byte](($riffSize -shr 24) -band 0xFF))
+        foreach ($c in [System.Text.Encoding]::ASCII.GetBytes('WAVE')) { $out.Add($c) }
+        foreach ($c in $kept) { $out.Add($c) }
+        return [byte[]]$out.ToArray()
     }
     return [byte[]]$Bytes
 }

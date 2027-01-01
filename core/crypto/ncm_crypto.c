@@ -144,18 +144,13 @@ void ncm_aes128_decrypt_block(const uint8_t in[16], const uint8_t key[16], uint8
 int ncm_aes128_ecb_encrypt(const uint8_t *in, size_t len, const uint8_t key[16], ncm_buf *out)
 {
     size_t padding = 16 - (len % 16);
-    uint8_t block[16];
-    for (size_t offset = 0; offset < len; offset += 16) {
-        size_t chunk = len - offset;
-        if (chunk > 16) chunk = 16;
-        memcpy(block, in + offset, chunk);
-        if (chunk < 16) memset(block + chunk, (int)padding, 16 - chunk);
-        uint8_t encrypted[16];
-        ncm_aes128_encrypt_block(block, key, encrypted);
-        if (ncm_buf_append(out, encrypted, 16) != 0) return -1;
-    }
-    if (len == 0) {
-        memset(block, (int)padding, 16);
+    size_t blocks = (len + padding) / 16;
+    for (size_t block_index = 0; block_index < blocks; ++block_index) {
+        uint8_t block[16];
+        for (size_t i = 0; i < 16; ++i) {
+            size_t pos = block_index * 16 + i;
+            block[i] = pos < len ? in[pos] : (uint8_t)padding;
+        }
         uint8_t encrypted[16];
         ncm_aes128_encrypt_block(block, key, encrypted);
         if (ncm_buf_append(out, encrypted, 16) != 0) return -1;

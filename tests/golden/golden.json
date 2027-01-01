@@ -2,6 +2,8 @@
   "version": 1,
   "generatedBy": "Rust NCM-OUI-CLI (legacy reference)",
   "fixtures": [
+    "潮汐练习曲 - 合成乐师.ncm",
+    "海边白噪 - 合成乐师.ncm",
     "星游记进行曲 - 雷米克斯.ncm",
     "FELL DOWN (FUNK) - ㅤㅤㅤㅤ.ncm",
     "Someone in the crowd - 雷米克斯.ncm"
@@ -10,13 +12,25 @@
     "audio": {
       "exit": 0,
       "summary": {
-        "total": 3,
-        "success": 3,
+        "total": 5,
+        "success": 5,
         "failed": 0,
         "skipped": 0,
         "unsupported": 0
       },
       "files": [
+        {
+          "path": "潮汐练习曲-合成乐师.flac",
+          "kind": "audio",
+          "payloadSha256": "944ff620b25b2b2b5e77196615a852d768121d3046e28d1e49ba5b11ca6c35b6",
+          "payloadSize": 3996
+        },
+        {
+          "path": "海边白噪-合成乐师.wav",
+          "kind": "audio",
+          "payloadSha256": "441c09e687ae17619f031c42610348fa4ace4a9f220717c1f870b1faa9b5c801",
+          "payloadSize": 16078
+        },
         {
           "path": "星游记进行曲-雷米克斯.mp3",
           "kind": "audio",
@@ -40,8 +54,8 @@
     "tagged": {
       "exit": 0,
       "summary": {
-        "total": 3,
-        "success": 3,
+        "total": 5,
+        "success": 5,
         "failed": 0,
         "skipped": 0,
         "unsupported": 0
@@ -50,7 +64,29 @@
         {
           "path": "本地转换.m3u8",
           "kind": "m3u8",
-          "text": "#EXTM3U\n#EXTINF:124,雷米克斯 - 星游记进行曲\n./星游记进行曲-雷米克斯.mp3\n#EXTINF:91,ㅤㅤㅤㅤ - FELL DOWN (FUNK)\n./FELL DOWN (FUNK)-ㅤㅤㅤㅤ.mp3\n#EXTINF:103,雷米克斯 - Someone in the crowd\n./Someone in the crowd-雷米克斯.mp3\n"
+          "text": "#EXTM3U\n#EXTINF:1,合成乐师 - 潮汐练习曲\n./潮汐练习曲-合成乐师.flac\n#EXTINF:1,合成乐师 - 海边白噪\n./海边白噪-合成乐师.wav\n#EXTINF:124,雷米克斯 - 星游记进行曲\n./星游记进行曲-雷米克斯.mp3\n#EXTINF:91,ㅤㅤㅤㅤ - FELL DOWN (FUNK)\n./FELL DOWN (FUNK)-ㅤㅤㅤㅤ.mp3\n#EXTINF:103,雷米克斯 - Someone in the crowd\n./Someone in the crowd-雷米克斯.mp3\n"
+        },
+        {
+          "path": "潮汐练习曲-合成乐师.flac",
+          "kind": "audio",
+          "payloadSha256": "944ff620b25b2b2b5e77196615a852d768121d3046e28d1e49ba5b11ca6c35b6",
+          "payloadSize": 3996
+        },
+        {
+          "path": "潮汐练习曲-合成乐师.lrc",
+          "kind": "lrc",
+          "text": "[00:00.000]潮汐练习曲\n[00:00.600]离线合成的 FLAC 样本歌词\n"
+        },
+        {
+          "path": "海边白噪-合成乐师.lrc",
+          "kind": "lrc",
+          "text": "[00:00.000]海边白噪\n[00:00.500]离线合成的 WAV 样本歌词\n"
+        },
+        {
+          "path": "海边白噪-合成乐师.wav",
+          "kind": "audio",
+          "payloadSha256": "441c09e687ae17619f031c42610348fa4ace4a9f220717c1f870b1faa9b5c801",
+          "payloadSize": 16078
         },
         {
           "path": "星游记进行曲-雷米克斯.lrc",

@@ -16,6 +16,7 @@
 #include "../../core/json/ncm_json.h"
 #include "../../core/lyrics/ncm_lyrics.h"
 #include "../../core/ncm/ncm.h"
+#include "../../core/net/ncm_http.h"
 #include "../../core/plan/ncm_plan.h"
 #include "../../core/probe/ncm_probe.h"
 #include "../../core/tag/ncm_tag.h"
@@ -73,6 +74,26 @@ static void test_crypto(void)
     CHECK(dec.len == strlen(sample) && memcmp(dec.data, sample, dec.len) == 0);
     ncm_buf_free(&enc);
     ncm_buf_free(&dec);
+
+    /* PKCS7 边界：明文长度为 16 的整数倍时必须追加完整填充块（15/16/17/32/48 字节） */
+    const size_t pkcs7_lengths[] = {0, 15, 16, 17, 32, 48};
+    for (size_t i = 0; i < sizeof(pkcs7_lengths) / sizeof(pkcs7_lengths[0]); ++i) {
+        size_t len = pkcs7_lengths[i];
+        uint8_t *input = (uint8_t *)malloc(len ? len : 1);
+        CHECK(input != NULL);
+        if (!input) continue;
+        for (size_t k = 0; k < len; ++k) input[k] = (uint8_t)(k * 7 + 3);
+        ncm_buf e, d;
+        ncm_buf_init(&e);
+        ncm_buf_init(&d);
+        CHECK(ncm_aes128_ecb_encrypt(input, len, key, &e) == 0);
+        CHECK(e.len == len + (16 - (len % 16)));
+        CHECK(ncm_aes128_ecb_decrypt(e.data, e.len, key, &d) == 0);
+        CHECK(d.len == len && (len == 0 || memcmp(d.data, input, len) == 0));
+        ncm_buf_free(&e);
+        ncm_buf_free(&d);
+        free(input);
+    }
 
     /* Base64 */
     ncm_buf b;
@@ -1183,6 +1204,81 @@ static void test_plan(void)
     RemoveDirectoryW(dir);
 }
 
+/* ---------------- 网络传输 Mock（离线测试在线歌词与版本检查） ---------------- */
+
+typedef struct net_mock_state {
+    int calls;
+    int status;
+    int fail;
+    char body[4096];
+    char err[128];
+    char last_url[512];
+    int saw_accept;
+    int saw_referer;
+    int saw_github_version;
+} net_mock_state;
+
+static net_mock_state g_net_mock;
+
+static int net_mock_transport(const char *url, const char *const *header_names,
+                              const char *const *header_values, size_t header_count,
+                              int *out_status, char **out_body, size_t *out_body_len, char *err,
+                              size_t err_cap)
+{
+    g_net_mock.calls++;
+    snprintf(g_net_mock.last_url, sizeof(g_net_mock.last_url), "%s", url ? url : "");
+    g_net_mock.saw_accept = 0;
+    g_net_mock.saw_referer = 0;
+    g_net_mock.saw_github_version = 0;
+    for (size_t i = 0; i < header_count; ++i) {
+        if (!header_names[i] || !header_values[i]) continue;
+        if (strcmp(header_names[i], "Accept") == 0) g_net_mock.saw_accept = 1;
+        if (strcmp(header_names[i], "Referer") == 0) g_net_mock.saw_referer = 1;
+        if (strcmp(header_names[i], "X-GitHub-Api-Version") == 0) g_net_mock.saw_github_version = 1;
+    }
+    if (g_net_mock.fail) {
+        ncm_set_error(err, err_cap, "%s", g_net_mock.err);
+        return -1;
+    }
+    if (out_status) *out_status = g_net_mock.status;
+    if (out_body) {
+        size_t len = strlen(g_net_mock.body);
+        char *copy = (char *)malloc(len + 1);
+        if (!copy) {
+            ncm_set_error(err, err_cap, "内存不足");
+            return -1;
+        }
+        memcpy(copy, g_net_mock.body, len + 1);
+        *out_body = copy;
+        if (out_body_len) *out_body_len = len;
+    }
+    return 0;
+}
+
+static void net_mock_reset(void)
+{
+    memset(&g_net_mock, 0, sizeof(g_net_mock));
+    g_net_mock.status = 200;
+    ncm_http_set_handler(net_mock_transport);
+}
+
+static void net_mock_reply(int status, const char *body)
+{
+    g_net_mock.calls = 0;
+    g_net_mock.status = status;
+    g_net_mock.fail = 0;
+    snprintf(g_net_mock.body, sizeof(g_net_mock.body), "%s", body ? body : "");
+    g_net_mock.last_url[0] = 0;
+}
+
+static void net_mock_failure(const char *message)
+{
+    g_net_mock.calls = 0;
+    g_net_mock.fail = 1;
+    snprintf(g_net_mock.err, sizeof(g_net_mock.err), "%s", message ? message : "");
+    g_net_mock.last_url[0] = 0;
+}
+
 /* ---------------- 歌词测试 ---------------- */
 
 static void test_lyrics(void)
@@ -1319,6 +1415,123 @@ static void test_lyrics(void)
     free(out);
     ncm_warnings_free(&warnings);
     RemoveDirectoryW(dir);
+
+    /* 以下离线 Mock：覆盖在线歌词接口成功/纯音乐/无歌词/错误码/状态码/异常与补充译文路径 */
+    net_mock_reset();
+    {
+        ncm_lyrics remote;
+        char err[256] = {0};
+        net_mock_reply(200,
+                       "{\"code\":200,\"lrc\":{\"lyric\":\"[00:01.000]Mock 原词\\n[00:02.500]第二行\\n\"},"
+                       "\"tlyric\":{\"lyric\":\"[00:01.000]Mock 译文\\n\"},"
+                       "\"romalrc\":{\"lyric\":\"[00:01.000]Mock roman\\n\"}}");
+        int rc = ncm_lyrics_fetch_remote(1901371647ull, &remote, err, sizeof(err));
+        CHECK(rc == 0);
+        CHECK(g_net_mock.calls == 1);
+        CHECK(strstr(g_net_mock.last_url, "music.163.com/api/song/lyric?id=1901371647") != NULL);
+        CHECK(strstr(g_net_mock.last_url, "lv=-1") != NULL &&
+              strstr(g_net_mock.last_url, "kv=-1") != NULL &&
+              strstr(g_net_mock.last_url, "tv=-1") != NULL &&
+              strstr(g_net_mock.last_url, "rv=-1") != NULL);
+        CHECK(g_net_mock.saw_accept == 1 && g_net_mock.saw_referer == 1);
+        CHECK(remote.state == NCM_LYRICS_AVAILABLE);
+        CHECK_STR(remote.original, "[00:01.000]Mock 原词\n[00:02.500]第二行\n");
+        CHECK_STR(remote.translated, "[00:01.000]Mock 译文\n");
+        CHECK_STR(remote.romanized, "[00:01.000]Mock roman\n");
+        char *merged = ncm_lyrics_content(&remote, 1, 1);
+        CHECK_STR(merged,
+                  "[00:01.000]Mock 原词\n[00:01.000]Mock 译文\n[00:01.000]Mock roman\n[00:02.500]第二行\n");
+        free(merged);
+        ncm_lyrics_free(&remote);
+    }
+    {
+        ncm_lyrics remote;
+        char err[256] = {0};
+        net_mock_reply(200, "{\"code\":200,\"nolyric\":true,\"lrc\":{\"lyric\":\"\"}}");
+        CHECK(ncm_lyrics_fetch_remote(42, &remote, err, sizeof(err)) == 0);
+        CHECK(remote.state == NCM_LYRICS_INSTRUMENTAL);
+        ncm_lyrics_free(&remote);
+    }
+    {
+        ncm_lyrics remote;
+        char err[256] = {0};
+        net_mock_reply(200, "{\"code\":200,\"lrc\":{\"lyric\":\"   \\n\"}}");
+        CHECK(ncm_lyrics_fetch_remote(43, &remote, err, sizeof(err)) == 0);
+        CHECK(remote.state == NCM_LYRICS_UNAVAILABLE);
+        ncm_lyrics_free(&remote);
+    }
+    {
+        ncm_lyrics remote;
+        char err[256] = {0};
+        net_mock_reply(200, "{\"code\":404}");
+        CHECK(ncm_lyrics_fetch_remote(44, &remote, err, sizeof(err)) != 0);
+        CHECK(strstr(err, "错误码 404") != NULL);
+        net_mock_reply(500, "oops");
+        err[0] = 0;
+        CHECK(ncm_lyrics_fetch_remote(44, &remote, err, sizeof(err)) != 0);
+        CHECK(strstr(err, "歌词接口返回状态 500") != NULL);
+        net_mock_reply(200, "not-json");
+        err[0] = 0;
+        CHECK(ncm_lyrics_fetch_remote(44, &remote, err, sizeof(err)) != 0);
+        CHECK(strstr(err, "格式异常") != NULL);
+        net_mock_failure("请求超时，请检查网络后重试");
+        err[0] = 0;
+        CHECK(ncm_lyrics_fetch_remote(44, &remote, err, sizeof(err)) != 0);
+        CHECK(strstr(err, "请求超时") != NULL);
+        CHECK(g_net_mock.calls == 1);
+    }
+    /* resolve：本地缺失（临时目录已删除同名 .lrc）→ 在线获取 */
+    memset(&opt, 0, sizeof(opt));
+    opt.save_lyrics = 1;
+    net_mock_reply(200, "{\"code\":200,\"lrc\":{\"lyric\":\"[00:00.000]在线词\\n\"}}");
+    ncm_warnings_init(&warnings);
+    out = ncm_lyrics_resolve(ncm_path, 987654, &opt, &warnings);
+    CHECK_STR(out, "[00:00.000]在线词\n");
+    CHECK(warnings.count == 0);
+    CHECK(g_net_mock.calls == 1 && strstr(g_net_mock.last_url, "id=987654") != NULL);
+    free(out);
+    ncm_warnings_free(&warnings);
+
+    /* resolve：本地缺失 + 纯音乐 → 警告纯音乐 */
+    net_mock_reply(200, "{\"code\":200,\"nolyric\":true}");
+    ncm_warnings_init(&warnings);
+    out = ncm_lyrics_resolve(ncm_path, 987654, &opt, &warnings);
+    CHECK_STR(out, "");
+    CHECK(warnings.count == 1 && strstr(warnings.items[0], "纯音乐，无歌词") != NULL);
+    free(out);
+    ncm_warnings_free(&warnings);
+
+    /* resolve：本地缺失 + 接口失败 → 警告获取失败并透传原因 */
+    net_mock_failure("请求超时，请检查网络后重试");
+    ncm_warnings_init(&warnings);
+    out = ncm_lyrics_resolve(ncm_path, 987654, &opt, &warnings);
+    CHECK_STR(out, "");
+    CHECK(warnings.count == 1 && strstr(warnings.items[0], "歌词获取失败") != NULL &&
+          strstr(warnings.items[0], "请求超时") != NULL);
+    free(out);
+    ncm_warnings_free(&warnings);
+
+    /* resolve：本地存在 + 请求译文 → 在线补充译文并与本地原词合并 */
+    CreateDirectoryW(dir, NULL);
+    write_wide_bytes(lrc_path, utf8_lrc, strlen(utf8_lrc));
+    memset(&opt, 0, sizeof(opt));
+    opt.embed_lyrics = 1;
+    opt.translation = 1;
+    net_mock_reply(200,
+                   "{\"code\":200,\"lrc\":{\"lyric\":\"[00:01.000]本地歌词\\n\"},"
+                   "\"tlyric\":{\"lyric\":\"[00:01.000]在线翻译\\n\"}}");
+    ncm_warnings_init(&warnings);
+    out = ncm_lyrics_resolve(ncm_path, 987654, &opt, &warnings);
+    CHECK_STR(out, "[00:01.000]本地歌词\n[00:01.000]在线翻译\n");
+    CHECK(warnings.count == 0);
+    CHECK(g_net_mock.calls == 1);
+    free(out);
+    ncm_warnings_free(&warnings);
+    DeleteFileW(lrc_path);
+    RemoveDirectoryW(dir);
+
+    net_mock_reset();
+    ncm_http_set_handler(NULL);
 
     /* 可选联网测试（设置环境变量 NCM_TEST_LIVE=1 时运行） */
     const char *live = getenv("NCM_TEST_LIVE");
@@ -1487,6 +1700,72 @@ static void test_update(void)
     CHECK(strstr(buf, "definitely") == NULL);
     ncm_update_describe_http_error(500, "boom", buf, sizeof(buf));
     CHECK_STR(buf, "GitHub 错误 500：boom");
+
+    /* 以下离线 Mock：覆盖版本检查成功/无更新/字段缺失回退/HTTP 错误/异常与传输失败 */
+    net_mock_reset();
+    {
+        ncm_release_info info;
+        char err[256] = {0};
+        net_mock_reply(200, "{\"tag_name\":\"v0.2.1\",\"html_url\":\"https://github.com/Zerin-emm/NCM-OUI/releases/tag/v0.2.1\"}");
+        int rc = ncm_update_check_latest(&info, err, sizeof(err));
+        CHECK(rc == 0);
+        CHECK(g_net_mock.calls == 1);
+        CHECK_STR(g_net_mock.last_url, NCM_RELEASES_API);
+        CHECK(g_net_mock.saw_accept == 1 && g_net_mock.saw_github_version == 1);
+        CHECK_STR(info.tag_name, "v0.2.1");
+        CHECK_STR(info.html_url, "https://github.com/Zerin-emm/NCM-OUI/releases/tag/v0.2.1");
+        CHECK(info.update_available == 1);
+        ncm_release_info_free(&info);
+
+        net_mock_reply(200, "{\"tag_name\":\"v0.2.0\"}");
+        err[0] = 0;
+        rc = ncm_update_check_latest(&info, err, sizeof(err));
+        CHECK(rc == 0 && info.update_available == 0);
+        CHECK_STR(info.html_url, "https://github.com/Zerin-emm/NCM-OUI/releases/tag/v0.2.0");
+        ncm_release_info_free(&info);
+
+        net_mock_reply(200, "{\"tag_name\":\" v0.1.9 \",\"html_url\":\"   \"}");
+        err[0] = 0;
+        rc = ncm_update_check_latest(&info, err, sizeof(err));
+        CHECK(rc == 0 && info.update_available == 0);
+        CHECK_STR(info.tag_name, "v0.1.9");
+        CHECK_STR(info.html_url, "https://github.com/Zerin-emm/NCM-OUI/releases/tag/v0.1.9");
+        ncm_release_info_free(&info);
+    }
+    {
+        ncm_release_info info;
+        char err[256] = {0};
+        net_mock_reply(404, "{\"message\":\"Not Found\"}");
+        CHECK(ncm_update_check_latest(&info, err, sizeof(err)) != 0);
+        CHECK_STR(err, "未找到发布版本或仓库不存在");
+        net_mock_reply(403, "{\"message\":\"API rate limit exceeded\"}");
+        err[0] = 0;
+        CHECK(ncm_update_check_latest(&info, err, sizeof(err)) != 0);
+        CHECK_STR(err, "GitHub API 请求过于频繁，请稍后重试");
+        net_mock_reply(500, "{\"message\":\"\"}");
+        err[0] = 0;
+        CHECK(ncm_update_check_latest(&info, err, sizeof(err)) != 0);
+        CHECK_STR(err, "GitHub 返回错误状态 500");
+        net_mock_reply(200, "not-json");
+        err[0] = 0;
+        CHECK(ncm_update_check_latest(&info, err, sizeof(err)) != 0);
+        CHECK_STR(err, "响应数据格式异常");
+        net_mock_reply(200, "{\"html_url\":\"https://example.com\"}");
+        err[0] = 0;
+        CHECK(ncm_update_check_latest(&info, err, sizeof(err)) != 0);
+        CHECK_STR(err, "发布信息缺少版本标签");
+        net_mock_reply(200, "{\"tag_name\":\"   \"}");
+        err[0] = 0;
+        CHECK(ncm_update_check_latest(&info, err, sizeof(err)) != 0);
+        CHECK_STR(err, "发布信息缺少版本标签");
+        net_mock_failure("无法连接服务器，请检查网络或代理");
+        err[0] = 0;
+        CHECK(ncm_update_check_latest(&info, err, sizeof(err)) != 0);
+        CHECK_STR(err, "无法连接服务器，请检查网络或代理");
+        CHECK(g_net_mock.calls == 1);
+    }
+    net_mock_reset();
+    ncm_http_set_handler(NULL);
 
     /* 可选联网测试（设置环境变量 NCM_TEST_LIVE=1 时运行） */
     const char *live = getenv("NCM_TEST_LIVE");

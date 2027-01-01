@@ -35,6 +35,13 @@ static void http_error_text(DWORD code, char *err, size_t err_cap)
     }
 }
 
+static ncm_http_handler g_transport_handler;
+
+void ncm_http_set_handler(ncm_http_handler handler)
+{
+    g_transport_handler = handler;
+}
+
 int ncm_http_get(const char *url, const char *const *header_names,
                  const char *const *header_values, size_t header_count, int *out_status,
                  char **out_body, size_t *out_body_len, char *err, size_t err_cap)
@@ -45,6 +52,10 @@ int ncm_http_get(const char *url, const char *const *header_names,
     if (!url) {
         ncm_set_error(err, err_cap, "请求地址无效");
         return -1;
+    }
+    if (g_transport_handler) {
+        return g_transport_handler(url, header_names, header_values, header_count, out_status,
+                                   out_body, out_body_len, err, err_cap);
     }
     if (strncmp(url, "https://", 8) != 0) {
         ncm_set_error(err, err_cap, "仅支持 HTTPS 请求");
