@@ -4,7 +4,7 @@
 实现遵循公开格式规范（FLAC / ID3v2.3·2.4 / RIFF 等），不参考 ncmdump 源码。
 
 语言约定：`core` / `cli` / `dll` 为纯 C11；`gui` 为 C++17（Direct2D / DirectWrite 官方头文件仅支持 C++，禁用异常与 RTTI、静态 CRT）。
-版本号：全新起算 `0.2.0`。
+版本号：全新起算 `0.2.0`（当前 `0.2.1`）。
 
 Phase 0 体积/内存基线（Win32 + Direct2D/DirectWrite PoC，960×640、1002 行虚拟表格）：
 - exe 156.5 KB（zip 84.8 KB）；首帧 159 ms；
