@@ -495,6 +495,7 @@ int App::run()
 
     WNDCLASSEXW wc = {};
     wc.cbSize = sizeof(wc);
+    wc.style = CS_DBLCLKS;
     wc.lpfnWndProc = wnd_proc;
     wc.hInstance = inst_;
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
@@ -615,6 +616,10 @@ LRESULT App::handle_message(UINT msg, WPARAM wp, LPARAM lp)
         SetFocus(hwnd_);
         on_mouse_down((float)(short)LOWORD(lp) / scale_, (float)(short)HIWORD(lp) / scale_);
         return 0;
+    case WM_LBUTTONDBLCLK:
+        SetFocus(hwnd_);
+        on_double_click((float)(short)LOWORD(lp) / scale_, (float)(short)HIWORD(lp) / scale_);
+        return 0;
     case WM_LBUTTONUP:
         on_mouse_up((float)(short)LOWORD(lp) / scale_, (float)(short)HIWORD(lp) / scale_);
         return 0;
@@ -629,28 +634,16 @@ LRESULT App::handle_message(UINT msg, WPARAM wp, LPARAM lp)
         on_mouse_wheel((int)GET_WHEEL_DELTA_WPARAM(wp), (float)pt.x / scale_, (float)pt.y / scale_);
         return 0;
     }
-    case WM_IME_STARTCOMPOSITION: {
-        if (std::wstring *field = active_field()) {
-            const int id = focus_field_ == 1 ? 0 : 1;
-            const RectF tr = ui_.field_text_rect_[id];
-            const size_t pos = caret_pos_ <= field->size() ? caret_pos_ : field->size();
-            float cx = tr.l + ui_.text_width(field->substr(0, pos), 13.0f, false) - field_scroll_;
-            if (cx > tr.r - 4.0f) cx = tr.r - 4.0f;
-            if (cx < tr.l) cx = tr.l;
-            POINT pt = {(LONG)(cx * scale_), (LONG)(tr.cy() * scale_)};
-            ClientToScreen(hwnd_, &pt);
-            HIMC himc = ImmGetContext(hwnd_);
-            if (himc) {
-                COMPOSITIONFORM cf;
-                memset(&cf, 0, sizeof(cf));
-                cf.dwStyle = CFS_POINT;
-                cf.ptCurrentPos = pt;
-                ImmSetCompositionWindow(himc, &cf);
-                ImmReleaseContext(hwnd_, himc);
-            }
-        }
+    case WM_IME_STARTCOMPOSITION:
+        update_ime_position();
         return 0;
-    }
+    case WM_IME_COMPOSITION:
+        on_ime_composition((LPARAM)lp);
+        return 0;
+    case WM_IME_ENDCOMPOSITION:
+        clear_preedit();
+        InvalidateRect(hwnd_, NULL, FALSE);
+        return 0;
     case WM_CHAR:
         on_char((wchar_t)wp);
         return 0;
@@ -1106,6 +1099,173 @@ size_t App::hit_text_index(const std::wstring &value, float rel_x)
     return lo;
 }
 
+void App::clear_preedit()
+{
+    if (!preedit_.empty() || preedit_caret_ != 0) {
+        preedit_.clear();
+        preedit_caret_ = 0;
+    }
+}
+
+void App::update_ime_position()
+{
+    std::wstring *field = active_field();
+    if (!field) return;
+    const int id = focus_field_ == 1 ? 0 : 1;
+    const RectF tr = ui_.field_text_rect_[id];
+    if (tr.w() <= 0.0f) return;
+    const size_t pos = caret_pos_ <= field->size() ? caret_pos_ : field->size();
+    float cx = tr.l + ui_.text_width(field->substr(0, pos), 13.0f, false);
+    if (!preedit_.empty()) {
+        const size_t pc = preedit_caret_ <= preedit_.size() ? preedit_caret_ : preedit_.size();
+        cx += ui_.text_width(preedit_.substr(0, pc), 13.0f, false);
+    }
+    cx -= field_scroll_;
+    if (cx > tr.r - 4.0f) cx = tr.r - 4.0f;
+    if (cx < tr.l) cx = tr.l;
+    POINT pt = {(LONG)(cx * scale_), (LONG)(tr.cy() * scale_)};
+    ClientToScreen(hwnd_, &pt);
+    HIMC himc = ImmGetContext(hwnd_);
+    if (himc) {
+        COMPOSITIONFORM cf;
+        memset(&cf, 0, sizeof(cf));
+        cf.dwStyle = CFS_POINT;
+        cf.ptCurrentPos = pt;
+        ImmSetCompositionWindow(himc, &cf);
+        ImmReleaseContext(hwnd_, himc);
+    }
+}
+
+void App::on_ime_composition(LPARAM lparam)
+{
+    std::wstring *field = active_field();
+    if (!field) {
+        clear_preedit();
+        invalidate();
+        return;
+    }
+    HIMC himc = ImmGetContext(hwnd_);
+    if (!himc) return;
+    bool changed = false;
+    bool committed = false;
+    if (lparam & GCS_RESULTSTR) {
+        const LONG bytes = ImmGetCompositionStringW(himc, GCS_RESULTSTR, NULL, 0);
+        if (bytes > 0) {
+            std::wstring result((size_t)bytes / sizeof(wchar_t), L'\0');
+            ImmGetCompositionStringW(himc, GCS_RESULTSTR, &result[0], (DWORD)bytes);
+            clear_preedit();
+            if (caret_pos_ > field->size()) caret_pos_ = field->size();
+            if (has_selection()) delete_selection();
+            std::wstring filtered;
+            for (wchar_t ch : result) {
+                if (ch >= 32 && ch != 127) filtered += ch;
+            }
+            if (!filtered.empty()) {
+                field->insert(caret_pos_, filtered);
+                caret_pos_ += filtered.size();
+                sel_anchor_ = caret_pos_;
+                if (focus_field_ == 1) table_scroll_ = 0.0f;
+                committed = true;
+            }
+            caret_on_ = true;
+        }
+    }
+    if ((lparam & GCS_COMPSTR) && !committed) {
+        const LONG bytes = ImmGetCompositionStringW(himc, GCS_COMPSTR, NULL, 0);
+        if (bytes > 0) {
+            std::wstring comp((size_t)bytes / sizeof(wchar_t), L'\0');
+            ImmGetCompositionStringW(himc, GCS_COMPSTR, &comp[0], (DWORD)bytes);
+            LONG cur = ImmGetCompositionStringW(himc, GCS_CURSORPOS, NULL, 0);
+            if (has_selection()) delete_selection();
+            preedit_ = comp;
+            if (cur < 0) cur = 0;
+            preedit_caret_ = (size_t)cur <= preedit_.size() ? (size_t)cur : preedit_.size();
+            caret_on_ = true;
+            changed = true;
+        } else {
+            clear_preedit();
+            changed = true;
+        }
+    }
+    if (committed) clear_preedit();
+    ImmReleaseContext(hwnd_, himc);
+    if (changed || committed) {
+        update_ime_position();
+        invalidate();
+    }
+}
+
+static int text_char_class(wchar_t c)
+{
+    if (c == L' ' || c == L'\t' || c == L'\u3000' || c == L'\r' || c == L'\n') return 0;
+    if ((c >= L'0' && c <= L'9') || (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z') || c == L'_') return 1;
+    if ((c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7AF) || (c >= 0xF900 && c <= 0xFAFF) ||
+        (c >= 0x20000 && c <= 0x2FA1F))
+        return 2;
+    if (c >= 0x00C0 && c != 0x00D7 && c != 0x00F7) return 1;
+    return 3;
+}
+
+size_t App::hit_text_char_index(const std::wstring &value, float rel_x)
+{
+    if (value.empty()) return 0;
+    if (rel_x <= 0.0f) return 0;
+    for (size_t i = 0; i < value.size(); ++i) {
+        const float w = ui_.text_width(value.substr(0, i + 1), 13.0f, false);
+        if (rel_x < w) return i;
+    }
+    return value.size();
+}
+
+void App::on_double_click(float x, float y)
+{
+    const Region *r = hit_region(ui_, x, y);
+    if (!r) return;
+    int field = 0;
+    if (r->action == ACT_FILTER)
+        field = 1;
+    else if (r->action == ACT_OPT_TEMPLATE && dialog_ == 1 && draft_.layout == 4)
+        field = 2;
+    else
+        return;
+    std::wstring *text = field == 1 ? &filter_text_ : &draft_.templ;
+    const bool was_same = focus_field_ == field;
+    if (!was_same) {
+        focus_field_ = field;
+        field_scroll_ = 0.0f;
+    }
+    clear_preedit();
+    key_focus_action_ = 0;
+    key_focus_param_ = 0;
+    const int id = field == 1 ? 0 : 1;
+    const float rel_x = x - ui_.field_text_rect_[id].l + field_scroll_;
+    const size_t idx = hit_text_char_index(*text, rel_x);
+    mouse_selecting_ = false;
+    ui_.mouse_down = false;
+    ui_.pressed_action = 0;
+    ui_.pressed_param = 0;
+    if (GetCapture() == hwnd_) ReleaseCapture();
+    if (idx < text->size()) {
+        const int cls = text_char_class((*text)[idx]);
+        if (cls != 0) {
+            size_t lo = idx, hi = idx + 1;
+            while (lo > 0 && text_char_class((*text)[lo - 1]) == cls) lo--;
+            while (hi < text->size() && text_char_class((*text)[hi]) == cls) hi++;
+            sel_anchor_ = lo;
+            caret_pos_ = hi;
+        } else {
+            const size_t p = hit_text_index(*text, rel_x);
+            sel_anchor_ = p;
+            caret_pos_ = p;
+        }
+    } else {
+        sel_anchor_ = text->size();
+        caret_pos_ = text->size();
+    }
+    caret_on_ = true;
+    invalidate();
+}
+
 void App::move_tab_focus(bool backwards)
 {
     struct Item {
@@ -1171,6 +1331,7 @@ void App::move_tab_focus(bool backwards)
     key_focus_param_ = items[cur].param;
     focus_field_ = 0;
     mouse_selecting_ = false;
+    clear_preedit();
     caret_on_ = true;
     invalidate();
 }
@@ -1296,6 +1457,7 @@ void App::on_mouse_down(float x, float y)
     if (!r) {
         if (focus_field_ != 0) {
             focus_field_ = 0;
+            clear_preedit();
             invalidate();
         }
         return;
@@ -1315,6 +1477,7 @@ void App::on_mouse_down(float x, float y)
             focus_field_ = field;
             field_scroll_ = 0.0f;
         }
+        clear_preedit();
         const int id = field == 1 ? 0 : 1;
         const float rel_x = x - ui_.field_text_rect_[id].l + field_scroll_;
         caret_pos_ = hit_text_index(*text, rel_x);
@@ -1330,6 +1493,7 @@ void App::on_mouse_down(float x, float y)
     }
     focus_field_ = 0;
     mouse_selecting_ = false;
+    clear_preedit();
     ui_.pressed_action = r->action;
     ui_.pressed_param = r->param;
     ui_.mouse_down = true;
@@ -1407,6 +1571,7 @@ void App::on_char(wchar_t ch)
 {
     std::wstring *field = active_field();
     if (!field) return;
+    if (!preedit_.empty()) clear_preedit();
     if (caret_pos_ > field->size()) caret_pos_ = field->size();
     if (ch == 8) {
         if (has_selection()) {
@@ -1437,6 +1602,7 @@ void App::on_key_down(WPARAM key)
         return;
     }
     if (key == VK_ESCAPE) {
+        clear_preedit();
         if (open_combo_ >= 0)
             open_combo_ = -1;
         else if (menu_kind_ != 0)
@@ -1582,6 +1748,7 @@ void App::on_action(int action, unsigned long long param)
         focus_field_ = 1;
         caret_pos_ = filter_text_.size();
         sel_anchor_ = caret_pos_;
+        clear_preedit();
         key_focus_action_ = 0;
         key_focus_param_ = 0;
         break;
@@ -1592,6 +1759,7 @@ void App::on_action(int action, unsigned long long param)
         caret_pos_ = 0;
         sel_anchor_ = 0;
         field_scroll_ = 0.0f;
+        clear_preedit();
         break;
     case ACT_CLEAR:
         if (!busy() && !entries_.empty()) clear_entries();

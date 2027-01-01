@@ -210,8 +210,10 @@ void App::draw_toolbar(RectF card)
             sel_lo = (int)selection_lo();
             sel_hi = (int)selection_hi();
         }
+        const std::wstring *pre = (ffocus && !preedit_.empty()) ? &preedit_ : nullptr;
         ui_.search_box(fr, filter_text_, L"筛选文件…", ffocus, caret_on_, ACT_FILTER, 0, ACT_FILTER_CLEAR,
-                       ffocus ? (int)caret_pos_ : -1, ffocus ? &field_scroll_ : nullptr, sel_lo, sel_hi, 0);
+                       ffocus ? (int)caret_pos_ : -1, ffocus ? &field_scroll_ : nullptr, sel_lo, sel_hi, 0, pre,
+                       ffocus ? (int)preedit_caret_ : 0);
     }
 }
 
@@ -850,8 +852,10 @@ void App::draw_options_dialog(float w, float h)
             sel_lo = (int)selection_lo();
             sel_hi = (int)selection_hi();
         }
+        const std::wstring *pre = (focused && !preedit_.empty()) ? &preedit_ : nullptr;
         ui_.text_input(ir, draft_.templ, L"{artist}/{album}/{track} - {title}", enabled, focused, caret_on_,
-                       focused ? (int)caret_pos_ : -1, focused ? &field_scroll_ : nullptr, sel_lo, sel_hi, 1);
+                       focused ? (int)caret_pos_ : -1, focused ? &field_scroll_ : nullptr, sel_lo, sel_hi, 1, pre,
+                       focused ? (int)preedit_caret_ : 0);
         if (enabled) ui_.add_region(ir, ACT_OPT_TEMPLATE, 0);
         ui_.tooltip(ir, L"可用字段：{artist} {albumArtist} {album} {title} {track} {disc} {index} {id} {quality} {format}");
         cur += row_h + 8.0f + 2.0f;

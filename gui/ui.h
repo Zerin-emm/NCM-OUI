@@ -147,10 +147,11 @@ public:
     void search_box(RectF r, const std::wstring &value, const std::wstring &hint, bool focused,
                     bool caret_on, int action, unsigned long long param, int clear_action,
                     int caret_pos = -1, float *scroll_x = nullptr, int sel_start = -1, int sel_end = -1,
-                    int field_id = 0);
+                    int field_id = 0, const std::wstring *preedit = nullptr, int preedit_caret = 0);
     void text_input(RectF r, const std::wstring &value, const std::wstring &hint, bool enabled,
                     bool focused, bool caret_on, int caret_pos = -1, float *scroll_x = nullptr,
-                    int sel_start = -1, int sel_end = -1, int field_id = 1);
+                    int sel_start = -1, int sel_end = -1, int field_id = 1,
+                    const std::wstring *preedit = nullptr, int preedit_caret = 0);
     void tooltip(RectF r, const std::wstring &text);
     void clear_tooltips();
     void draw_tooltip(float client_w, float client_h);

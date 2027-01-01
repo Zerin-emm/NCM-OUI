@@ -294,6 +294,11 @@ public:
     size_t selection_hi() const;
     void delete_selection();
     size_t hit_text_index(const std::wstring &value, float rel_x);
+    size_t hit_text_char_index(const std::wstring &value, float rel_x);
+    void on_double_click(float x, float y);
+    void clear_preedit();
+    void update_ime_position();
+    void on_ime_composition(LPARAM lparam);
     void move_tab_focus(bool backwards);
     bool activate_key_focus();
     void on_char(wchar_t ch);
@@ -414,6 +419,8 @@ public:
     size_t caret_pos_ = 0;
     size_t sel_anchor_ = 0;
     float field_scroll_ = 0.0f;
+    std::wstring preedit_;
+    size_t preedit_caret_ = 0;
     bool mouse_selecting_ = false;
     int key_focus_action_ = 0;
     unsigned long long key_focus_param_ = 0;
