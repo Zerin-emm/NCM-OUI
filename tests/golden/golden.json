@@ -4,6 +4,7 @@
   "fixtures": [
     "潮汐练习曲 - 合成乐师.ncm",
     "海边白噪 - 合成乐师.ncm",
+    "微风练习 - 合成乐师.ncm",
     "星游记进行曲 - 雷米克斯.ncm",
     "FELL DOWN (FUNK) - ㅤㅤㅤㅤ.ncm",
     "Someone in the crowd - 雷米克斯.ncm"
@@ -12,8 +13,8 @@
     "audio": {
       "exit": 0,
       "summary": {
-        "total": 5,
-        "success": 5,
+        "total": 6,
+        "success": 6,
         "failed": 0,
         "skipped": 0,
         "unsupported": 0
@@ -30,6 +31,12 @@
           "kind": "audio",
           "payloadSha256": "441c09e687ae17619f031c42610348fa4ace4a9f220717c1f870b1faa9b5c801",
           "payloadSize": 16078
+        },
+        {
+          "path": "微风练习-合成乐师.flac",
+          "kind": "audio",
+          "payloadSha256": "7bbd5e88868e25ba3f447ecfa3014b6e7315b7c4fb61d6c8625eaf4a794211b7",
+          "payloadSize": 4922
         },
         {
           "path": "星游记进行曲-雷米克斯.mp3",
@@ -54,8 +61,8 @@
     "tagged": {
       "exit": 0,
       "summary": {
-        "total": 5,
-        "success": 5,
+        "total": 6,
+        "success": 6,
         "failed": 0,
         "skipped": 0,
         "unsupported": 0
@@ -64,7 +71,7 @@
         {
           "path": "本地转换.m3u8",
           "kind": "m3u8",
-          "text": "#EXTM3U\n#EXTINF:1,合成乐师 - 潮汐练习曲\n./潮汐练习曲-合成乐师.flac\n#EXTINF:1,合成乐师 - 海边白噪\n./海边白噪-合成乐师.wav\n#EXTINF:124,雷米克斯 - 星游记进行曲\n./星游记进行曲-雷米克斯.mp3\n#EXTINF:91,ㅤㅤㅤㅤ - FELL DOWN (FUNK)\n./FELL DOWN (FUNK)-ㅤㅤㅤㅤ.mp3\n#EXTINF:103,雷米克斯 - Someone in the crowd\n./Someone in the crowd-雷米克斯.mp3\n"
+          "text": "#EXTM3U\n#EXTINF:1,合成乐师 - 潮汐练习曲\n./潮汐练习曲-合成乐师.flac\n#EXTINF:1,合成乐师 - 海边白噪\n./海边白噪-合成乐师.wav\n#EXTINF:1,合成乐师 - 微风练习\n./微风练习-合成乐师.flac\n#EXTINF:124,雷米克斯 - 星游记进行曲\n./星游记进行曲-雷米克斯.mp3\n#EXTINF:91,ㅤㅤㅤㅤ - FELL DOWN (FUNK)\n./FELL DOWN (FUNK)-ㅤㅤㅤㅤ.mp3\n#EXTINF:103,雷米克斯 - Someone in the crowd\n./Someone in the crowd-雷米克斯.mp3\n"
         },
         {
           "path": "潮汐练习曲-合成乐师.flac",
@@ -87,6 +94,17 @@
           "kind": "audio",
           "payloadSha256": "441c09e687ae17619f031c42610348fa4ace4a9f220717c1f870b1faa9b5c801",
           "payloadSize": 16078
+        },
+        {
+          "path": "微风练习-合成乐师.flac",
+          "kind": "audio",
+          "payloadSha256": "7bbd5e88868e25ba3f447ecfa3014b6e7315b7c4fb61d6c8625eaf4a794211b7",
+          "payloadSize": 4922
+        },
+        {
+          "path": "微风练习-合成乐师.lrc",
+          "kind": "lrc",
+          "text": "[00:00.000]微风练习\n[00:00.750]离线合成的无封面样本歌词\n"
         },
         {
           "path": "星游记进行曲-雷米克斯.lrc",

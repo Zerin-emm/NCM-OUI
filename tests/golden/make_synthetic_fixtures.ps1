@@ -42,6 +42,13 @@ try {
     & $Ffmpeg -v error -f lavfi -i 'sine=frequency=523:duration=1.0:sample_rate=8000' -ac 1 -c:a pcm_s16le -y $wav
     if ($LASTEXITCODE -ne 0) { throw '生成 WAV 音频失败' }
 
+    # 无封面样本用 FLAC：1.5 秒 330Hz 正弦波，源内自带 VORBIS_COMMENT 标签
+    $breezeFlac = Join-Path $work 'breeze.flac'
+    & $Ffmpeg -v error -f lavfi -i 'sine=frequency=330:duration=1.5:sample_rate=8000' -ac 1 `
+        -c:a flac -metadata 'title=微风练习' -metadata 'artist=合成乐师' -metadata 'album=离线样本集' `
+        -y $breezeFlac
+    if ($LASTEXITCODE -ne 0) { throw '生成无封面 FLAC 音频失败' }
+
     $samples = @(
         @{
             name  = '潮汐练习曲 - 合成乐师'
@@ -56,6 +63,14 @@ try {
             cover = $coverPng
             lrc   = "[00:00.000]海边白噪`n[00:00.500]离线合成的 WAV 样本歌词`n"
             json  = '{"musicId":"900002","musicName":"海边白噪","artist":[["合成乐师","9000001"]],"albumId":"910001","album":"离线样本集","albumPicDocId":"910001","albumPic":"https://p1.music.126.net/fixture/910001.jpg","bitrate":128000,"mp3DocId":"00000000000000000000000000000002","duration":1000,"mvId":"","alias":[],"transNames":[],"format":"wav","fee":0,"volumeDelta":0,"privilege":{"flag":0}}'
+        },
+        @{
+            # 无封面变体：cover_size = frame_size = 0，用于覆盖无内嵌封面的解析与转换路径
+            name  = '微风练习 - 合成乐师'
+            audio = $breezeFlac
+            cover = $null
+            lrc   = "[00:00.000]微风练习`n[00:00.750]离线合成的无封面样本歌词`n"
+            json  = '{"musicId":"900003","musicName":"微风练习","artist":[["合成乐师","9000001"]],"albumId":"910001","album":"离线样本集","albumPicDocId":"910001","albumPic":"https://p1.music.126.net/fixture/910001.jpg","bitrate":999000,"mp3DocId":"00000000000000000000000000000003","duration":1500,"mvId":"","alias":[],"transNames":[],"format":"flac","fee":0,"volumeDelta":0,"privilege":{"flag":0}}'
         }
     )
 
@@ -63,7 +78,12 @@ try {
         $metaPath = Join-Path $work 'meta.json'
         Set-Content -LiteralPath $metaPath -Value $sample.json -Encoding utf8NoBOM
         $ncmPath = Join-Path $FixturesDir ($sample.name + '.ncm')
-        & $Pack $ncmPath $sample.audio $metaPath $sample.cover
+        if ($sample.cover) {
+            & $Pack $ncmPath $sample.audio $metaPath $sample.cover
+        }
+        else {
+            & $Pack $ncmPath $sample.audio $metaPath
+        }
         if ($LASTEXITCODE -ne 0) { throw "打包失败：$($sample.name)" }
         $lrcPath = Join-Path $FixturesDir ($sample.name + '.lrc')
         Set-Content -LiteralPath $lrcPath -Value $sample.lrc -Encoding utf8NoBOM -NoNewline
