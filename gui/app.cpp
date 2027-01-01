@@ -674,6 +674,7 @@ LRESULT App::handle_message(UINT msg, WPARAM wp, LPARAM lp)
             next_toast();
             InvalidateRect(hwnd_, NULL, FALSE);
         } else if (wp == 3) {
+            poll_update_watchdog();
             if (focus_field_ != 0) {
                 caret_on_ = !caret_on_;
                 InvalidateRect(hwnd_, NULL, FALSE);
@@ -1780,9 +1781,11 @@ void App::drain_inbox()
         std::lock_guard<std::mutex> lock(inbox_->m);
         local.swap(inbox_->q);
     }
-    if (local.empty()) return;
-    for (auto &msg : local) handle_incoming(msg);
-    invalidate();
+    if (!local.empty()) {
+        for (auto &msg : local) handle_incoming(msg);
+        invalidate();
+    }
+    poll_update_watchdog();
 }
 
 void App::handle_incoming(Incoming &msg)
@@ -1869,6 +1872,7 @@ void App::handle_incoming(Incoming &msg)
         break;
     }
     case IN_UPDATE_DONE: {
+        update_done_flag_.reset();
         update_state_ = msg.update_status;
         update_tag_ = msg.tag;
         update_url_ = msg.url;
@@ -1878,6 +1882,7 @@ void App::handle_incoming(Incoming &msg)
         } else if (update_state_ == UPD_UPTODATE) {
             log_info(L"检查更新：当前已是最新版本（v%hs）", NCM_OUI_VERSION);
         } else if (update_state_ == UPD_FAILED) {
+            log_error(L"检查更新失败", update_error_);
             log_warn(L"检查更新失败：%s", update_error_.c_str());
         }
         break;
@@ -2509,7 +2514,33 @@ void App::start_update_check()
     update_error_.clear();
     log_info(L"开始检查更新：请求 GitHub 最新 Release");
     auto inbox = inbox_;
-    std::thread([inbox]() { update_thread_main(inbox); }).detach();
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    update_done_flag_ = done;
+    std::thread([inbox, done]() {
+        update_thread_main(inbox);
+        done->store(true);
+    }).detach();
+    invalidate();
+}
+
+void App::poll_update_watchdog()
+{
+    if (update_state_ != UPD_CHECKING) return;
+    if (!update_done_flag_ || !update_done_flag_->load()) return;
+    /* 队列里可能已有结果消息但尚未派发，避免误判为异常中断 */
+    if (inbox_) {
+        std::lock_guard<std::mutex> lock(inbox_->m);
+        for (const auto &m : inbox_->q) {
+            if (m.kind == IN_UPDATE_DONE) return;
+        }
+    }
+    update_done_flag_.reset();
+    update_state_ = UPD_FAILED;
+    update_error_ = L"后台线程提前退出";
+    update_tag_.clear();
+    update_url_.clear();
+    log_error(L"检查更新异常中断", L"检查更新线程在返回结果前退出，未收到任何更新信息。");
+    log_warn(L"检查更新异常中断：后台线程提前退出");
     invalidate();
 }
 

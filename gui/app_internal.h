@@ -327,6 +327,7 @@ public:
     void open_settings();
     void toggle_shell_menu(bool enabled);
     void start_update_check();
+    void poll_update_watchdog();
     void selftest_tick();
     void write_selftest_report(bool ok, const wchar_t *reason);
     void apply_theme();
@@ -469,6 +470,7 @@ public:
     std::wstring update_tag_;
     std::wstring update_url_;
     std::wstring update_error_;
+    std::shared_ptr<std::atomic<bool>> update_done_flag_;
 
     bool selftest_ = false;
     bool selftest_convert_ = false;
