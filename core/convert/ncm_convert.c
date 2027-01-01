@@ -20,6 +20,7 @@
 #include "../plan/ncm_plan.h"
 #include "../tag/ncm_tag.h"
 #include "../util/ncm_util.h"
+#include "ncm_task_meta.h"
 
 /* ================= 公共辅助 ================= */
 
@@ -247,6 +248,48 @@ static void track_meta_build(const ncm_metadata *ncm, ncm_track_meta *out)
         out->duration_ms = ncm_json_u64(ncm_json_get(root, "duration"));
     }
     ncm_json_free(root);
+}
+
+static void track_meta_empty(ncm_track_meta *meta)
+{
+    memset(meta, 0, sizeof(*meta));
+    meta->title = ncm_strdup("");
+    meta->artist = ncm_strdup("");
+    meta->album = ncm_strdup("");
+    meta->album_artist = ncm_strdup("");
+    meta->year = ncm_strdup("");
+}
+
+int ncm_task_fill_meta(const wchar_t *source, char **out_format,
+                       unsigned long long *out_audio_size, ncm_track_meta *out_meta, char *err,
+                       size_t err_cap)
+{
+    if (out_meta) track_meta_empty(out_meta);
+    if (out_format) *out_format = NULL;
+    if (out_audio_size) *out_audio_size = 0;
+    if (!source) {
+        ncm_set_error(err, err_cap, "源文件路径为空");
+        return -1;
+    }
+    ncm_inspection insp;
+    ncm_inspect(source, &insp);
+    if (insp.profile != NCM_PROFILE_CLASSIC) {
+        ncm_set_error(err, err_cap, "%s", insp.detail[0] ? insp.detail : "不支持的 NCM 文件");
+        ncm_inspection_free(&insp);
+        return -1;
+    }
+    if (out_format) {
+        *out_format = ncm_strdup(insp.audio_format[0] ? insp.audio_format : "mp3");
+    }
+    if (out_audio_size) *out_audio_size = insp.audio_size;
+    if (out_meta && insp.has_metadata) {
+        ncm_track_meta built;
+        track_meta_build(&insp.metadata, &built);
+        ncm_track_meta_free(out_meta);
+        *out_meta = built;
+    }
+    ncm_inspection_free(&insp);
+    return 0;
 }
 
 static void plan_meta_from(const ncm_track_meta *meta, ncm_plan_meta *out)

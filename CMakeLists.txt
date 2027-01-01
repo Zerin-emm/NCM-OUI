@@ -41,6 +41,10 @@ add_executable(ncm_core_tests tests/core/test_main.c)
 target_link_libraries(ncm_core_tests PRIVATE ncm_oui_core)
 add_test(NAME core_tests COMMAND ncm_core_tests)
 
+# 对拍辅助工具（非产品 CLI，仅用于 tests/compare.ps1）
+add_executable(ncm_fixture_runner tests/fixture_runner.c)
+target_link_libraries(ncm_fixture_runner PRIVATE ncm_oui_core)
+
 # ---------------- Phase 0 PoC ----------------
 add_executable(win32_d2d_poc WIN32 poc/win32_d2d_poc.cpp)
 target_compile_options(win32_d2d_poc PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/GR->)

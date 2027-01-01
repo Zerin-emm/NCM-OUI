@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "generatedBy": "Rust NCM-OUI-CLI (legacy reference)",
+  "fixtures": [
+    "星游记进行曲 - 雷米克斯.ncm",
+    "FELL DOWN (FUNK) - ㅤㅤㅤㅤ.ncm",
+    "Someone in the crowd - 雷米克斯.ncm"
+  ],
+  "runs": {
+    "audio": {
+      "exit": 0,
+      "summary": {
+        "total": 3,
+        "success": 3,
+        "failed": 0,
+        "skipped": 0,
+        "unsupported": 0
+      },
+      "files": [
+        {
+          "path": "星游记进行曲-雷米克斯.mp3",
+          "kind": "audio",
+          "payloadSha256": "b479d62504985fbef4f2bcf743b7ddcdcdc0b76ac25d2d3c1e919ef554aae28d",
+          "payloadSize": 1995882
+        },
+        {
+          "path": "FELL DOWN (FUNK)-ㅤㅤㅤㅤ.mp3",
+          "kind": "audio",
+          "payloadSha256": "db3323ea2130ea57908ae3b9551b6ff4b7e2f5447bc93588abdb82aaa88c7d2f",
+          "payloadSize": 3665629
+        },
+        {
+          "path": "Someone in the crowd-雷米克斯.mp3",
+          "kind": "audio",
+          "payloadSha256": "e79bb6531b7954b2e397d11ea513992c538e615d315a82793cb80c5745312a04",
+          "payloadSize": 1656081
+        }
+      ]
+    },
+    "tagged": {
+      "exit": 0,
+      "summary": {
+        "total": 3,
+        "success": 3,
+        "failed": 0,
+        "skipped": 0,
+        "unsupported": 0
+      },
+      "files": [
+        {
+          "path": "本地转换.m3u8",
+          "kind": "m3u8",
+          "text": "#EXTM3U\n#EXTINF:124,雷米克斯 - 星游记进行曲\n./星游记进行曲-雷米克斯.mp3\n#EXTINF:91,ㅤㅤㅤㅤ - FELL DOWN (FUNK)\n./FELL DOWN (FUNK)-ㅤㅤㅤㅤ.mp3\n#EXTINF:103,雷米克斯 - Someone in the crowd\n./Someone in the crowd-雷米克斯.mp3\n"
+        },
+        {
+          "path": "星游记进行曲-雷米克斯.lrc",
+          "kind": "lrc",
+          "text": "[00:00.000]星游记进行曲\n[00:05.000]第二行歌词\n"
+        },
+        {
+          "path": "星游记进行曲-雷米克斯.mp3",
+          "kind": "audio",
+          "payloadSha256": "b479d62504985fbef4f2bcf743b7ddcdcdc0b76ac25d2d3c1e919ef554aae28d",
+          "payloadSize": 1995882
+        },
+        {
+          "path": "FELL DOWN (FUNK)-ㅤㅤㅤㅤ.lrc",
+          "kind": "lrc",
+          "text": "[00:00.000]FELL DOWN\n[00:03.000]Test lyric\n"
+        },
+        {
+          "path": "FELL DOWN (FUNK)-ㅤㅤㅤㅤ.mp3",
+          "kind": "audio",
+          "payloadSha256": "db3323ea2130ea57908ae3b9551b6ff4b7e2f5447bc93588abdb82aaa88c7d2f",
+          "payloadSize": 3665629
+        },
+        {
+          "path": "Someone in the crowd-雷米克斯.lrc",
+          "kind": "lrc",
+          "text": "[00:00.000]Someone in the crowd\n[00:12.500]测试歌词行\n"
+        },
+        {
+          "path": "Someone in the crowd-雷米克斯.mp3",
+          "kind": "audio",
+          "payloadSha256": "e79bb6531b7954b2e397d11ea513992c538e615d315a82793cb80c5745312a04",
+          "payloadSize": 1656081
+        }
+      ]
+    },
+    "broken": {
+      "exit": 1,
+      "summary": {
+        "total": 1,
+        "success": 0,
+        "failed": 0,
+        "skipped": 0,
+        "unsupported": 1
+      },
+      "files": []
+    }
+  }
+}
