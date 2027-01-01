@@ -1,4 +1,5 @@
 /build/
+/dist/
 /poc_result.txt
 *.pdb
 *.ilk
