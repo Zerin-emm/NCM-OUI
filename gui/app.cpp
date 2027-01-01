@@ -82,6 +82,28 @@ std::wstring reg_error_text(LONG status)
     return buf;
 }
 
+std::wstring win_error_text(DWORD code)
+{
+    wchar_t *buf = nullptr;
+    const DWORD len = FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
+                                         FORMAT_MESSAGE_IGNORE_INSERTS,
+                                     NULL, code, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), (LPWSTR)&buf, 0,
+                                     NULL);
+    std::wstring text;
+    if (len && buf) {
+        text.assign(buf, len);
+        while (!text.empty() && (text.back() == L'\r' || text.back() == L'\n' || text.back() == L' '))
+            text.pop_back();
+    }
+    if (buf) LocalFree(buf);
+    if (text.empty()) {
+        wchar_t fallback[64];
+        swprintf(fallback, 64, L"错误码 0x%08X", (unsigned)code);
+        text = fallback;
+    }
+    return text;
+}
+
 bool shell_menu_registered()
 {
     HKEY key = NULL;
@@ -92,10 +114,10 @@ bool shell_menu_registered()
     return false;
 }
 
-bool set_reg_sz(HKEY key, const wchar_t *name, const std::wstring &value)
+LONG set_reg_sz(HKEY key, const wchar_t *name, const std::wstring &value)
 {
     return RegSetValueExW(key, name, 0, REG_SZ, (const BYTE *)value.c_str(),
-                          (DWORD)((value.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+                          (DWORD)((value.size() + 1) * sizeof(wchar_t)));
 }
 
 bool shell_menu_register(std::wstring &err)
@@ -103,7 +125,8 @@ bool shell_menu_register(std::wstring &err)
     wchar_t exe[MAX_PATH * 2];
     DWORD len = GetModuleFileNameW(NULL, exe, MAX_PATH * 2);
     if (len == 0) {
-        err = L"无法获取程序路径";
+        const DWORD code = GetLastError();
+        err = L"无法获取程序路径：" + win_error_text(code) + L" (os error " + std::to_wstring(code) + L")";
         return false;
     }
     HKEY verb = NULL;
@@ -113,21 +136,23 @@ bool shell_menu_register(std::wstring &err)
         err = L"无法创建右键菜单注册表项：" + reg_error_text(status);
         return false;
     }
-    bool ok = true;
-    ok = set_reg_sz(verb, NULL, L"通过 NCM-OUI转换") && ok;
-    ok = set_reg_sz(verb, L"Icon", std::wstring(L"\"") + exe + L"\",0") && ok;
-    ok = set_reg_sz(verb, L"MultiSelectModel", L"Player") && ok;
+    DWORD failed = ERROR_SUCCESS;
+    failed |= (DWORD)set_reg_sz(verb, NULL, L"通过 NCM-OUI转换");
+    failed |= (DWORD)set_reg_sz(verb, L"Icon", std::wstring(L"\"") + exe + L"\",0");
+    failed |= (DWORD)set_reg_sz(verb, L"MultiSelectModel", L"Player");
     HKEY command = NULL;
     status = RegCreateKeyExW(verb, L"command", 0, NULL, 0, KEY_WRITE, NULL, &command, NULL);
     if (status == ERROR_SUCCESS) {
-        ok = set_reg_sz(command, NULL, std::wstring(L"\"") + exe + L"\" \"%1\"") && ok;
+        failed |= (DWORD)set_reg_sz(command, NULL, std::wstring(L"\"") + exe + L"\" \"%1\"");
         RegCloseKey(command);
     } else {
-        ok = false;
+        RegCloseKey(verb);
+        err = L"无法写入右键菜单命令：" + reg_error_text(status);
+        return false;
     }
     RegCloseKey(verb);
-    if (!ok) {
-        err = L"写入右键菜单注册表失败";
+    if (failed != ERROR_SUCCESS) {
+        err = L"写入右键菜单失败：" + reg_error_text((LONG)failed);
         return false;
     }
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
@@ -230,7 +255,7 @@ void pipe_thread_main(std::shared_ptr<Inbox> inbox, HANDLE pipe, std::atomic<boo
             } else {
                 if (stop->load()) break;
                 if (err == ERROR_INVALID_HANDLE || err == ERROR_BROKEN_PIPE) break;
-                Sleep(20);
+                Sleep(50);
                 continue;
             }
         }
@@ -668,6 +693,7 @@ LRESULT App::handle_message(UINT msg, WPARAM wp, LPARAM lp)
             InvalidateRect(hwnd_, NULL, FALSE);
         } else if (wp == 3) {
             poll_update_watchdog();
+            check_system_theme_change();
             if (focus_field_ != 0) {
                 caret_on_ = !caret_on_;
                 InvalidateRect(hwnd_, NULL, FALSE);
@@ -879,6 +905,16 @@ Entry *App::find_entry(unsigned long long id)
 void App::apply_theme()
 {
     dark_ = settings_.theme_mode == 2 ? true : (settings_.theme_mode == 1 ? false : system_prefers_dark());
+}
+
+void App::check_system_theme_change()
+{
+    if (settings_.theme_mode != 0) return;
+    const bool sys = system_prefers_dark();
+    if (sys != dark_) {
+        apply_theme();
+        invalidate();
+    }
 }
 
 void App::invalidate()

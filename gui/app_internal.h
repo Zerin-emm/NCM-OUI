@@ -336,6 +336,7 @@ public:
     void selftest_tick();
     void write_selftest_report(bool ok, const wchar_t *reason);
     void apply_theme();
+    void check_system_theme_change();
     void invalidate();
     void set_toast(int level, const std::wstring &text);
     void next_toast();

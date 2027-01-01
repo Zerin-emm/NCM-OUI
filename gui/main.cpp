@@ -27,7 +27,7 @@ const wchar_t *const kPipeName = L"\\\\.\\pipe\\ncm-oui-open-files";
 
 bool forward_to_existing(const std::vector<std::wstring> &paths)
 {
-    for (int attempt = 0; attempt < 8; ++attempt) {
+    for (int attempt = 0; attempt < 6; ++attempt) {
         HANDLE handle = CreateFileW(kPipeName, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
         if (handle != INVALID_HANDLE_VALUE) {
             std::string data;
@@ -82,11 +82,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show)
                                     PIPE_REJECT_REMOTE_CLIENTS,
                                 1, 0, 64 * 1024, 0, NULL);
         if (pipe == INVALID_HANDLE_VALUE) {
-            DWORD err = GetLastError();
             pipe = NULL;
-            if (err == ERROR_ACCESS_DENIED || err == ERROR_PIPE_BUSY || err == ERROR_PIPE_CONNECTED) {
-                if (forward_to_existing(launch.paths)) return 0;
-            }
+            /* 已有运行中的实例：把文件转交给它并唤起主窗口后退出，忽略转交失败 */
+            forward_to_existing(launch.paths);
+            return 0;
         }
     }
     launch.pipe = pipe;
