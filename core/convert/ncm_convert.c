@@ -265,6 +265,17 @@ static void track_meta_empty(ncm_track_meta *meta)
     meta->cover_url = ncm_strdup("");
 }
 
+void ncm_track_meta_from_inspection(const ncm_inspection *inspection, ncm_track_meta *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    if (inspection && inspection->has_metadata) {
+        track_meta_build(&inspection->metadata, out);
+    } else {
+        track_meta_empty(out);
+    }
+}
+
 int ncm_task_fill_meta(const wchar_t *source, char **out_format,
                        unsigned long long *out_audio_size, ncm_track_meta *out_meta, char *err,
                        size_t err_cap)

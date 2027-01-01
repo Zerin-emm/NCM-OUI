@@ -37,6 +37,14 @@ void Ui::end()
 
 void Ui::clear_caches()
 {
+    if (shadow_bmp_) {
+        shadow_bmp_->Release();
+        shadow_bmp_ = nullptr;
+    }
+    shadow_w_ = 0.0f;
+    shadow_h_ = 0.0f;
+    shadow_rounding_ = -1.0f;
+    shadow_color_ = 0;
     for (auto &it : brushes_) {
         if (it.second) it.second->Release();
     }
@@ -757,6 +765,72 @@ void Ui::tooltip(RectF r, const std::wstring &text)
 void Ui::clear_tooltips()
 {
     tooltips_.clear();
+}
+
+Ui::~Ui()
+{
+    if (shadow_bmp_) {
+        shadow_bmp_->Release();
+        shadow_bmp_ = nullptr;
+    }
+}
+
+void Ui::draw_shadow(RectF rect, float rounding, float blur, float offset_y, uint32_t color)
+{
+    if (!rt) return;
+    const uint32_t base_a = (color >> 24) & 0xFFu;
+    if (base_a == 0) return;
+    const float pad = blur + 2.0f;
+    const float logical_w = rect.w() + pad * 2.0f;
+    const float logical_h = rect.h() + pad * 2.0f;
+    if (logical_w <= 0.0f || logical_h <= 0.0f) return;
+    if (!shadow_bmp_ || std::fabs(shadow_w_ - logical_w) > 0.01f || std::fabs(shadow_h_ - logical_h) > 0.01f ||
+        std::fabs(shadow_rounding_ - rounding) > 0.01f || shadow_color_ != color) {
+        if (shadow_bmp_) {
+            shadow_bmp_->Release();
+            shadow_bmp_ = nullptr;
+        }
+        const UINT32 pxw = (UINT32)std::max(1.0f, ceilf(logical_w * scale));
+        const UINT32 pxh = (UINT32)std::max(1.0f, ceilf(logical_h * scale));
+        std::vector<uint32_t> bits((size_t)pxw * pxh, 0);
+        const float hw = rect.w() * 0.5f;
+        const float hh = rect.h() * 0.5f;
+        const float scx = pad + hw;
+        const float scy = pad + hh;
+        const float r = std::min(rounding, std::min(hw, hh));
+        const float sigma = std::max(blur * 0.5f, 0.5f);
+        const float inv = 1.0f / (sigma * 1.41421356237f);
+        for (UINT32 py = 0; py < pxh; ++py) {
+            const float ly = ((float)py + 0.5f) / scale;
+            for (UINT32 px = 0; px < pxw; ++px) {
+                const float lx = ((float)px + 0.5f) / scale;
+                const float qx = fabsf(lx - scx) - hw + r;
+                const float qy = fabsf(ly - scy) - hh + r;
+                const float ox = std::max(qx, 0.0f);
+                const float oy = std::max(qy, 0.0f);
+                const float dist = sqrtf(ox * ox + oy * oy) + std::min(std::max(qx, qy), 0.0f) - r;
+                const float coverage = 0.5f * erfc(dist * inv);
+                float alpha = (float)base_a * coverage;
+                if (alpha < 0.0f) alpha = 0.0f;
+                if (alpha > 255.0f) alpha = 255.0f;
+                const uint32_t a = (uint32_t)(alpha + 0.5f);
+                /* 阴影颜色为纯黑：预乘 alpha 后 RGB 仍为 0 */
+                bits[(size_t)py * pxw + px] = (a << 24);
+            }
+        }
+        D2D1_SIZE_U size = D2D1::SizeU(pxw, pxh);
+        D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+        if (SUCCEEDED(rt->CreateBitmap(size, bits.data(), pxw * 4, &props, &shadow_bmp_))) {
+            shadow_w_ = logical_w;
+            shadow_h_ = logical_h;
+            shadow_rounding_ = rounding;
+            shadow_color_ = color;
+        }
+    }
+    if (!shadow_bmp_) return;
+    const RectF bounds = mkrect(rect.l - pad, rect.t + offset_y - pad, rect.r + pad, rect.b + offset_y + pad);
+    rt->DrawBitmap(shadow_bmp_, d2d(bounds, scale), 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, NULL);
 }
 
 void Ui::draw_tooltip(float client_w, float client_h)

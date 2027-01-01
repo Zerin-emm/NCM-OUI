@@ -155,6 +155,9 @@ public:
     void tooltip(RectF r, const std::wstring &text);
     void clear_tooltips();
     void draw_tooltip(float client_w, float client_h);
+    /* 模糊阴影（CPU 生成 SDF 高斯近似位图并缓存） */
+    void draw_shadow(RectF rect, float rounding, float blur, float offset_y, uint32_t color);
+    ~Ui();
 
     /* 键盘焦点与文本输入命中区（由绘制阶段记录，供鼠标定位光标使用） */
     RectF field_text_rect_[4] = {};
@@ -173,6 +176,11 @@ private:
     std::unordered_map<unsigned int, ID2D1SolidColorBrush *> brushes_;
     std::unordered_map<unsigned long long, IDWriteTextFormat *> formats_;
     ID2D1StrokeStyle *dash_ = nullptr;
+    ID2D1Bitmap *shadow_bmp_ = nullptr;
+    float shadow_w_ = 0.0f;
+    float shadow_h_ = 0.0f;
+    float shadow_rounding_ = -1.0f;
+    uint32_t shadow_color_ = 0;
     bool has_clip_ = false;
     RectF clip_;
 };

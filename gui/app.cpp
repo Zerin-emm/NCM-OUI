@@ -6,6 +6,7 @@
 #include <shellapi.h>
 #include <ole2.h>
 #include <imm.h>
+#include <dwmapi.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -212,17 +213,9 @@ void scan_thread_main(std::shared_ptr<Inbox> inbox, std::shared_ptr<ScanShared> 
                 msg.source_size = ins.source_size;
                 msg.detail = ins.detail;
                 if (ins.profile == NCM_PROFILE_CLASSIC) {
-                    char *fmt = NULL;
-                    unsigned long long asz = 0;
-                    char err[512] = {0};
-                    int r2 = ncm_task_fill_meta(source.c_str(), &fmt, &asz, &msg.meta, err, sizeof(err));
-                    if (r2 == 0) {
-                        msg.has_meta = true;
-                    } else {
-                        ncm_track_meta_free(&msg.meta);
-                        msg.meta = ncm_track_meta{};
-                    }
-                    free(fmt);
+                    /* 直接复用本次 inspect 已解析出的元数据，避免再次读取/解密 NCM */
+                    ncm_track_meta_from_inspection(&ins, &msg.meta);
+                    msg.has_meta = true;
                 }
                 ncm_inspection_free(&ins);
                 inbox->push(std::move(msg));
@@ -547,6 +540,7 @@ int App::run()
         return 1;
     }
     inbox_->hwnd = hwnd_;
+    apply_title_bar_theme();
     drop_target_ = new GuiDropTarget(this);
     if (SUCCEEDED(RegisterDragDrop(hwnd_, drop_target_))) {
         ole_drop_registered_ = true;
@@ -905,6 +899,21 @@ Entry *App::find_entry(unsigned long long id)
 void App::apply_theme()
 {
     dark_ = settings_.theme_mode == 2 ? true : (settings_.theme_mode == 1 ? false : system_prefers_dark());
+    apply_title_bar_theme();
+}
+
+void App::apply_title_bar_theme()
+{
+    if (!hwnd_) return;
+    const BOOL dark = dark_ ? TRUE : FALSE;
+    /* DWMWA_USE_IMMERSIVE_DARK_MODE：Win10 2004+ 为 20，早期预览版为 19 */
+    HRESULT hr = DwmSetWindowAttribute(hwnd_, (DWORD)20, &dark, sizeof(dark));
+    if (FAILED(hr)) hr = DwmSetWindowAttribute(hwnd_, (DWORD)19, &dark, sizeof(dark));
+    if (SUCCEEDED(hr)) {
+        /* 触发非客户区重绘，让标题栏立即跟随主题 */
+        SetWindowPos(hwnd_, NULL, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
 }
 
 void App::check_system_theme_change()
@@ -1980,6 +1989,7 @@ void App::on_action(int action, unsigned long long param)
 void App::drain_inbox()
 {
     if (!inbox_) return;
+    inbox_->posted.store(false);
     std::deque<Incoming> local;
     {
         std::lock_guard<std::mutex> lock(inbox_->m);

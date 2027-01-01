@@ -109,12 +109,11 @@ void App::draw_header(float w)
     ui_.app_mark(20.0f, 12.0f, 28.0f);
     ui_.text(mkrect(58.0f, 10.0f, 200.0f, 42.0f), L"NCM OUI", 15.0f, p.text, true, 0, false, true);
 
-    /* 顶部标签：logo 区（250 宽）之后、右侧图标区（104）之前居中，仅「本地转换」 */
+    /* 顶部标签：在窗口水平中线居中，仅「本地转换」 */
     {
-        const float available = std::max(0.0f, w - 250.0f - 104.0f);
         const float tw = ui_.text_width(L"本地转换", 13.5f, true);
         const float tab_w = tw + 32.0f;
-        const float start = 250.0f + std::max(0.0f, (available - tab_w) * 0.5f);
+        const float start = std::max(20.0f, (w - tab_w) * 0.5f);
         RectF tab = mkrect(start, 8.0f, start + tab_w, 44.0f);
         const bool active = true;
         const bool hot = ui_.is_hot(ACT_TAB_CONVERT, 0);
@@ -557,7 +556,7 @@ void App::draw_toast(float w)
     const float bw = ui_.text_width(body, 13.0f, false);
     const float box_w = std::min(440.0f, std::max(120.0f, pw + bw + 32.0f));
     RectF r = mkrect(w / 2.0f - box_w / 2.0f, 60.0f, w / 2.0f + box_w / 2.0f, 98.0f);
-    ui_.fill_round(mkrect(r.l, r.t + 2.0f, r.r, r.b + 2.0f), 8.0f, p.shadow);
+    ui_.draw_shadow(r, 8.0f, 12.0f, 4.0f, p.shadow);
     ui_.fill_round(r, 8.0f, p.surface);
     ui_.stroke_round(r, 8.0f, p.border_subtle, 1.0f);
     float tx = r.l + 16.0f;
@@ -571,14 +570,43 @@ void App::draw_toast(float w)
 void App::draw_combo(RectF r, int combo_id)
 {
     const Palette &p = *ui_.pal;
-    bool enabled = combo_enabled(combo_id);
-    bool hot = enabled && ui_.is_hot(ACT_OPT_COMBO, (unsigned long long)combo_id);
-    bool open = open_combo_ == combo_id;
-    ui_.fill_round(r, 4.0f, enabled ? ((hot || open) ? p.hover : p.elevated) : p.surface_soft);
-    ui_.stroke_round(r, 4.0f, p.border, 1.0f);
-    ui_.text(mkrect(r.l + 8.0f, r.t, r.r - 28.0f, r.b), combo_label(combo_id), 13.0f, enabled ? p.text : p.disabled,
-             false, 0, true, true);
-    ui_.icon(ICON_CHEVRON_DOWN, r.r - 14.0f, r.cy(), 12.0f, enabled ? p.muted : p.disabled);
+    const bool enabled = combo_enabled(combo_id);
+    const bool hot = enabled && ui_.is_hot(ACT_OPT_COMBO, (unsigned long long)combo_id);
+    const bool pressed = enabled && ui_.is_pressed(ACT_OPT_COMBO, (unsigned long long)combo_id);
+    const bool open = open_combo_ == combo_id;
+    /* 对齐 theme.rs make_visuals 的 widgets 状态：open=surface/border_subtle，
+     * active=pressed/border_subtle，hovered=hover/border，inactive=elevated/border */
+    uint32_t bg, border;
+    if (!enabled) {
+        bg = p.surface_soft;
+        border = p.border_subtle;
+    } else if (open) {
+        bg = p.surface;
+        border = p.border_subtle;
+    } else if (pressed) {
+        bg = p.pressed;
+        border = p.border_subtle;
+    } else if (hot) {
+        bg = p.hover;
+        border = p.border;
+    } else {
+        bg = p.elevated;
+        border = p.border;
+    }
+    ui_.fill_round(r, 4.0f, bg);
+    ui_.stroke_round(r, 4.0f, border, 1.0f);
+    /* egui Button 文本内边距 button_padding.x = 12，右侧预留 icon_width(14) + icon_spacing(6) */
+    ui_.text(mkrect(r.l + 12.0f, r.t, r.r - 32.0f, r.b), combo_label(combo_id), 13.0f,
+             enabled ? p.text : p.disabled, false, 0, true, true);
+    /* egui paint_default_icon：向下实心三角（icon_width=14，宽 0.7 倍、高 0.45 倍），颜色取 fg_stroke */
+    {
+        const float cx = r.r - 12.0f - 7.0f;
+        const float cy = r.cy();
+        const float hw = 14.0f * 0.7f * 0.5f;
+        const float hh = 14.0f * 0.45f * 0.5f;
+        float tri[6] = {cx - hw, cy - hh, cx + hw, cy - hh, cx, cy + hh};
+        ui_.fill_poly(tri, 3, enabled ? p.text : p.disabled);
+    }
     if (enabled) ui_.add_region(r, ACT_OPT_COMBO, (unsigned long long)combo_id);
     combo_rects_[combo_id] = r;
 }
@@ -590,38 +618,55 @@ void App::draw_combo_popup()
     int count = 0;
     const ComboItem *items = combo_items(open_combo_, count);
     if (!items || count <= 0) return;
-    RectF box = combo_rects_[open_combo_];
-    float item_h = 30.0f;
+    const RectF box = combo_rects_[open_combo_];
+    /* egui SelectableLabel：高 = max(文本高 + 2*button_padding.y(6), interact_size.y 32) = 32；
+     * 纵向 item_spacing = 8；弹层内边距 menu_margin = 4 */
+    const float margin = 4.0f;
+    const float item_h = 32.0f;
+    const float gap_y = 8.0f;
     float pop_w = box.w();
     for (int i = 0; i < count; ++i) {
-        float iw = ui_.text_width(items[i].label, 13.0f, false) + 50.0f;
+        const float iw = ui_.text_width(items[i].label, 13.0f, false) + 24.0f + margin * 2.0f;
         if (iw > pop_w) pop_w = iw;
     }
-    if (pop_w < 140.0f) pop_w = 140.0f;
-    float pop_h = (float)count * item_h + 8.0f;
+    const float pop_h = margin * 2.0f + (float)count * item_h + (float)(count - 1) * gap_y;
     RECT rc;
     GetClientRect(hwnd_, &rc);
-    float cw = (float)(rc.right - rc.left) / scale_;
-    float ch = (float)(rc.bottom - rc.top) / scale_;
+    const float cw = (float)(rc.right - rc.left) / scale_;
+    const float ch = (float)(rc.bottom - rc.top) / scale_;
     float l = box.l, t = box.b + 4.0f;
     if (l + pop_w > cw - 8.0f) l = cw - 8.0f - pop_w;
     if (t + pop_h > ch - 8.0f) t = box.t - 4.0f - pop_h;
     if (l < 8.0f) l = 8.0f;
     if (t < 8.0f) t = 8.0f;
     RectF pop = mkrect(l, t, l + pop_w, t + pop_h);
-    ui_.fill_round(mkrect(pop.l, pop.t + 4.0f, pop.r, pop.b + 4.0f), 8.0f, p.shadow);
+    ui_.draw_shadow(pop, 8.0f, 24.0f, 8.0f, p.shadow);
     ui_.fill_round(pop, 8.0f, p.surface);
     ui_.stroke_round(pop, 8.0f, p.border_subtle, 1.0f);
-    int cur = combo_value(open_combo_);
+    const int cur = combo_value(open_combo_);
+    float iy = pop.t + margin;
     for (int i = 0; i < count; ++i) {
-        RectF ir = mkrect(pop.l + 4.0f, pop.t + 4.0f + (float)i * item_h, pop.r - 4.0f,
-                          pop.t + 4.0f + (float)(i + 1) * item_h);
-        bool hot = ui_.is_hot(ACT_COMBO_ITEM, (unsigned long long)items[i].value);
-        if (hot) ui_.fill_round(ir, 4.0f, p.hover);
-        ui_.text(mkrect(ir.l + 8.0f, ir.t, ir.r - 8.0f, ir.b), items[i].label, 13.0f, p.text, false, 0, true, true);
+        RectF ir = mkrect(pop.l + margin, iy, pop.r - margin, iy + item_h);
+        const bool selected = items[i].value == cur;
+        const bool hot = ui_.is_hot(ACT_COMBO_ITEM, (unsigned long long)items[i].value);
+        const bool pressed = ui_.is_pressed(ACT_COMBO_ITEM, (unsigned long long)items[i].value);
+        uint32_t fg = p.text;
+        if (selected) {
+            /* egui interact_selectable：选中填充 selection.bg_fill，文字取 selection.stroke 颜色 */
+            ui_.fill_round(ir, 4.0f, p.selection);
+            ui_.stroke_round(ir, 4.0f, p.border, 1.0f);
+            fg = p.selection_border;
+        } else if (pressed) {
+            ui_.fill_round(ir, 4.0f, p.pressed);
+            ui_.stroke_round(ir, 4.0f, p.border_subtle, 1.0f);
+        } else if (hot) {
+            ui_.fill_round(ir, 4.0f, p.hover);
+            ui_.stroke_round(ir, 4.0f, p.border, 1.0f);
+        }
+        ui_.text(mkrect(ir.l + 12.0f, ir.t, ir.r - 12.0f, ir.b), items[i].label, 13.0f, fg, false, 0, true, true);
         ui_.add_region(ir, ACT_COMBO_ITEM, (unsigned long long)items[i].value);
+        iy += item_h + gap_y;
     }
-    (void)cur;
 }
 
 void App::draw_menu()
@@ -669,7 +714,7 @@ void App::draw_menu()
     menu_rect_ = pop;
     menu_item_count_ = count;
     for (int i = 0; i < count; ++i) menu_item_enabled_[i] = enabled[i];
-    ui_.fill_round(mkrect(pop.l, pop.t + 4.0f, pop.r, pop.b + 4.0f), 8.0f, p.shadow);
+    ui_.draw_shadow(pop, 8.0f, 24.0f, 8.0f, p.shadow);
     ui_.fill_round(pop, 8.0f, p.surface);
     ui_.stroke_round(pop, 8.0f, p.border_subtle, 1.0f);
     for (int i = 0; i < count; ++i) {
@@ -695,16 +740,8 @@ void App::draw_dialog_mask(float w, float h)
 void App::draw_dialog_frame(RectF r)
 {
     const Palette &p = *ui_.pal;
-    const uint32_t base = p.shadow;
-    const float base_a = (float)((base >> 24) & 0xFF);
-    for (int i = 2; i >= 0; --i) {
-        const float grow = (float)i * 5.0f;
-        float alpha = base_a * (1.0f - (float)i * 0.28f);
-        if (alpha < 8.0f) alpha = 8.0f;
-        const uint32_t col = (((uint32_t)alpha & 0xFFu) << 24) | (base & 0x00FFFFFFu);
-        ui_.fill_round(mkrect(r.l - grow, r.t + 10.0f - grow * 0.3f, r.r + grow, r.b + 10.0f + grow * 0.7f),
-                       8.0f + grow, col);
-    }
+    /* 对齐 egui window_shadow：offset (0, 8) + blur 24，使用模糊位图阴影 */
+    ui_.draw_shadow(r, 8.0f, 24.0f, 8.0f, p.shadow);
     ui_.fill_round(r, 8.0f, p.surface);
     ui_.stroke_round(r, 8.0f, p.border_subtle, 1.0f);
 }

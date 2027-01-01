@@ -246,14 +246,16 @@ struct Inbox {
     std::mutex m;
     std::deque<Incoming> q;
     HWND hwnd = NULL;
+    std::atomic<bool> posted{false};
     void push(Incoming &&msg)
     {
         {
             std::lock_guard<std::mutex> lock(m);
             q.push_back(std::move(msg));
         }
+        /* 合并通知：队列非空期间只保留一个待处理的 WM_APP 消息，避免逐条触发重绘 */
         HWND target = hwnd;
-        if (target) PostMessageW(target, WM_APP + 1, 0, 0);
+        if (target && !posted.exchange(true)) PostMessageW(target, WM_APP + 1, 0, 0);
     }
 };
 
@@ -336,6 +338,7 @@ public:
     void selftest_tick();
     void write_selftest_report(bool ok, const wchar_t *reason);
     void apply_theme();
+    void apply_title_bar_theme();
     void check_system_theme_change();
     void invalidate();
     void set_toast(int level, const std::wstring &text);
