@@ -8,7 +8,7 @@
 /* 版本检查：调用 GitHub Releases API 获取最新发布版本并与当前版本比较。 */
 
 #ifndef NCM_CURRENT_VERSION
-#define NCM_CURRENT_VERSION "0.2.2"
+#define NCM_CURRENT_VERSION "0.2.3"
 #endif
 
 #define NCM_RELEASES_API "https://api.github.com/repos/Zerin-emm/NCM-OUI/releases/latest"
