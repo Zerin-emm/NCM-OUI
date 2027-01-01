@@ -13,6 +13,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <objbase.h>
+#include <ole2.h>
 
 #include <string>
 #include <vector>
@@ -50,8 +51,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show)
     (void)prev;
     (void)cmd;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-    (void)com;
+    HRESULT com = OleInitialize(NULL);
 
     GuiLaunch launch;
     int argc = 0;
@@ -66,7 +66,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show)
                 launch.selftest_out = argv[++i];
             } else if (wcscmp(argv[i], L"--config") == 0 && i + 1 < argc) {
                 SetEnvironmentVariableW(L"NCM_OUI_CONFIG_DIR", argv[++i]);
-            } else if (argv[i][0] != L'-') {
+            } else if (argv[i][0] != L'-' &&
+                       (file_exists(argv[i]) || directory_exists(argv[i]))) {
                 launch.paths.push_back(argv[i]);
             }
         }
@@ -91,7 +92,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show)
     launch.pipe = pipe;
 
     int code = gui_run(inst, launch);
-    if (SUCCEEDED(com)) CoUninitialize();
+    if (SUCCEEDED(com)) OleUninitialize();
     (void)show;
     return code;
 }

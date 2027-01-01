@@ -4,6 +4,7 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <shellapi.h>
+#include <ole2.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -163,14 +164,14 @@ void scan_thread_main(std::shared_ptr<Inbox> inbox, std::shared_ptr<ScanShared> 
         size_t collected = 0;
         if (rc == 0 && list.count > 0) {
             collected = list.count;
+            log_info(L"扫描发现 %zu 个 NCM 文件", collected);
             for (size_t i = 0; i < list.count; ++i) {
                 std::wstring source = list.items[i].source ? list.items[i].source : L"";
                 std::wstring input_root = list.items[i].input_root ? list.items[i].input_root : L"";
                 if (source.empty()) continue;
                 {
-                    std::wstring key = lowercase_path(source);
                     std::lock_guard<std::mutex> lock(shared->path_mutex);
-                    if (!shared->known.insert(key).second) continue;
+                    if (!shared->known.insert(source).second) continue;
                 }
                 ncm_inspection ins = {};
                 ncm_inspect(source.c_str(), &ins);
@@ -202,6 +203,14 @@ void scan_thread_main(std::shared_ptr<Inbox> inbox, std::shared_ptr<ScanShared> 
             }
         }
         if (rc == 0) ncm_file_list_free(&list);
+        if (collected == 0) {
+            std::wstring joined;
+            for (const auto &root : roots) {
+                if (!joined.empty()) joined += L"；";
+                joined += root;
+            }
+            log_warn(L"扫描未发现 NCM 文件，来源：%s", joined.c_str());
+        }
         Incoming done;
         done.kind = IN_SCAN_DONE;
         done.found = collected;
@@ -275,11 +284,17 @@ bool entry_matches(const Entry &e, const std::wstring &q)
 {
     auto has = [&](const std::wstring &text) { return lower_copy(text).find(q) != std::wstring::npos; };
     if (has(e.file_name)) return true;
-    if (has(e.source)) return true;
     if (has(App::profile_text(e.profile))) return true;
     if (has(to_wide(e.audio_format))) return true;
     if (has(to_wide(e.cover_format))) return true;
     if (has(App::state_text(e.state))) return true;
+    if (has(to_wide(e.message))) return true;
+    if (e.meta && e.meta->valid) {
+        const ncm_track_meta &m = e.meta->meta;
+        std::wstring meta = to_wide(m.title ? m.title : "") + L" " + to_wide(m.artist ? m.artist : "") + L" " +
+                            to_wide(m.album ? m.album : "");
+        if (has(meta)) return true;
+    }
     return false;
 }
 
@@ -301,6 +316,100 @@ std::wstring sort_key(const Entry &e, int col)
 }
 
 } // namespace
+
+/* ================= OLE 拖放目标（拖入悬停高亮 + 落点添加） ================= */
+
+class GuiDropTarget : public IDropTarget {
+public:
+    explicit GuiDropTarget(App *app) : app_(app) {}
+    virtual ~GuiDropTarget() = default;
+    STDMETHODIMP QueryInterface(REFIID riid, void **ppv) override
+    {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IDropTarget) {
+            *ppv = static_cast<IDropTarget *>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return (ULONG)InterlockedIncrement(&ref_); }
+    STDMETHODIMP_(ULONG) Release() override
+    {
+        LONG r = InterlockedDecrement(&ref_);
+        if (r == 0) delete this;
+        return (ULONG)r;
+    }
+    STDMETHODIMP DragEnter(IDataObject *data, DWORD, POINTL, DWORD *effect) override
+    {
+        if (!has_files(data)) {
+            if (effect) *effect = DROPEFFECT_NONE;
+            return S_OK;
+        }
+        if (effect) *effect = DROPEFFECT_COPY;
+        if (app_) {
+            app_->drag_hover_ = true;
+            app_->invalidate();
+        }
+        return S_OK;
+    }
+    STDMETHODIMP DragOver(DWORD, POINTL, DWORD *effect) override
+    {
+        if (effect) *effect = DROPEFFECT_COPY;
+        return S_OK;
+    }
+    STDMETHODIMP DragLeave() override
+    {
+        if (app_) {
+            app_->drag_hover_ = false;
+            app_->invalidate();
+        }
+        return S_OK;
+    }
+    STDMETHODIMP Drop(IDataObject *data, DWORD, POINTL, DWORD *effect) override
+    {
+        if (effect) *effect = DROPEFFECT_COPY;
+        if (app_) app_->drag_hover_ = false;
+        std::vector<std::wstring> paths;
+        if (data) {
+            FORMATETC fmt = {CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+            STGMEDIUM stg;
+            memset(&stg, 0, sizeof(stg));
+            if (SUCCEEDED(data->GetData(&fmt, &stg))) {
+                HDROP drop = (HDROP)GlobalLock(stg.hGlobal);
+                if (drop) {
+                    UINT count = DragQueryFileW(drop, 0xFFFFFFFF, NULL, 0);
+                    for (UINT i = 0; i < count; ++i) {
+                        UINT len = DragQueryFileW(drop, i, NULL, 0);
+                        if (len == 0) continue;
+                        std::wstring path(len + 1, L'\0');
+                        DragQueryFileW(drop, i, &path[0], len + 1);
+                        path.resize(len);
+                        paths.push_back(path);
+                    }
+                    GlobalUnlock(stg.hGlobal);
+                }
+                ReleaseStgMedium(&stg);
+            }
+        }
+        if (app_) {
+            if (!paths.empty() && !app_->busy() && app_->scan_) app_->add_paths(paths);
+            app_->invalidate();
+        }
+        return S_OK;
+    }
+
+private:
+    bool has_files(IDataObject *data)
+    {
+        if (!data) return false;
+        FORMATETC fmt = {CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+        return data->QueryGetData(&fmt) == S_OK;
+    }
+    App *app_ = nullptr;
+    LONG ref_ = 1;
+};
 
 /* ================= App 生命周期 ================= */
 
@@ -367,7 +476,8 @@ int App::run()
     load_settings(config_root_, settings_);
     output_dir_ = settings_.output_dir.empty() ? default_output_dir() : settings_.output_dir;
     apply_theme();
-    log_info(L"启动 NCM-OUI v%hs（配置目录：%s）", NCM_OUI_VERSION, config_root_.c_str());
+    log_info(L"启动 NCM-OUI v%hs（主题：%s，配置目录：%s）", NCM_OUI_VERSION, dark_ ? L"深色" : L"浅色",
+             config_root_.c_str());
     inbox_ = std::make_shared<Inbox>();
     scan_ = std::make_shared<ScanShared>();
 
@@ -410,7 +520,12 @@ int App::run()
         return 1;
     }
     inbox_->hwnd = hwnd_;
-    DragAcceptFiles(hwnd_, TRUE);
+    drop_target_ = new GuiDropTarget(this);
+    if (SUCCEEDED(RegisterDragDrop(hwnd_, drop_target_))) {
+        ole_drop_registered_ = true;
+    } else {
+        DragAcceptFiles(hwnd_, TRUE);
+    }
     UINT wdpi = GetDpiForWindow(hwnd_);
     if (wdpi) scale_ = (float)wdpi / 96.0f;
     if (scale_ <= 0.0f) scale_ = 1.0f;
@@ -598,6 +713,14 @@ LRESULT App::handle_message(UINT msg, WPARAM wp, LPARAM lp)
         KillTimer(hwnd_, 2);
         KillTimer(hwnd_, 3);
         KillTimer(hwnd_, 4);
+        if (ole_drop_registered_ && hwnd_) {
+            RevokeDragDrop(hwnd_);
+            ole_drop_registered_ = false;
+        }
+        if (drop_target_) {
+            drop_target_->Release();
+            drop_target_ = nullptr;
+        }
         if (session_) {
             ncm_session_cancel(session_);
             ncm_session_destroy(session_);
@@ -748,11 +871,14 @@ void App::invalidate()
 
 void App::set_toast(int level, const std::wstring &text)
 {
-    Toast t;
-    t.level = level;
-    t.text = text;
-    toast_queue_.push_back(t);
-    if (!toast_active_) next_toast();
+    toast_cur_.level = level;
+    toast_cur_.text = text;
+    toast_active_ = true;
+    toast_queue_.clear();
+    if (hwnd_) {
+        KillTimer(hwnd_, 2);
+        SetTimer(hwnd_, 2, 3200, NULL);
+    }
 }
 
 void App::next_toast()
@@ -766,7 +892,7 @@ void App::next_toast()
     toast_active_ = true;
     if (hwnd_) {
         KillTimer(hwnd_, 2);
-        SetTimer(hwnd_, 2, 3000, NULL);
+        SetTimer(hwnd_, 2, 3200, NULL);
     }
 }
 
@@ -856,18 +982,63 @@ void App::toggle_visible_selectable()
 
 /* ================= 鼠标 / 键盘 ================= */
 
+void App::begin_scroll_drag(int target, float x, float y)
+{
+    const RectF &track = target == 1 ? table_track_ : opt_track_;
+    const RectF &thumb = target == 1 ? table_thumb_ : opt_thumb_;
+    const float max_scroll = target == 1 ? table_max_scroll_ : opt_max_scroll_;
+    if (track.h() <= thumb.h() || max_scroll <= 0.0f) return;
+    if (!thumb.contains(x, y)) {
+        float frac = (y - track.t - thumb.h() * 0.5f) / (track.h() - thumb.h());
+        if (frac < 0.0f) frac = 0.0f;
+        if (frac > 1.0f) frac = 1.0f;
+        if (target == 1)
+            table_scroll_ = frac * max_scroll;
+        else
+            opt_scroll_ = frac * max_scroll;
+        scroll_drag_dy_ = thumb.h() * 0.5f;
+    } else {
+        scroll_drag_dy_ = y - thumb.t;
+    }
+    scroll_drag_ = target;
+    ui_.mouse_down = true;
+    SetCapture(hwnd_);
+}
+
+void App::update_scroll_drag(float x, float y)
+{
+    (void)x;
+    const int target = scroll_drag_;
+    const RectF &track = target == 1 ? table_track_ : opt_track_;
+    const RectF &thumb = target == 1 ? table_thumb_ : opt_thumb_;
+    const float max_scroll = target == 1 ? table_max_scroll_ : opt_max_scroll_;
+    const float travel = std::max(1.0f, track.h() - thumb.h());
+    float frac = (y - scroll_drag_dy_ - track.t) / travel;
+    if (frac < 0.0f) frac = 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+    if (target == 1)
+        table_scroll_ = frac * max_scroll;
+    else
+        opt_scroll_ = frac * max_scroll;
+}
+
 void App::on_mouse_move(float x, float y)
 {
     ui_.mx = x;
     ui_.my = y;
+    if (scroll_drag_) {
+        update_scroll_drag(x, y);
+        invalidate();
+        return;
+    }
     const Region *r = hit_region(ui_, x, y);
     int action = r ? r->action : 0;
     unsigned long long param = r ? r->param : 0;
     if (action != ui_.hot_action || param != ui_.hot_param) {
         ui_.hot_action = action;
         ui_.hot_param = param;
-        invalidate();
     }
+    invalidate();
 }
 
 void App::on_mouse_down(float x, float y)
@@ -908,10 +1079,18 @@ void App::on_mouse_down(float x, float y)
         }
         return;
     }
+    if (r->action == ACT_SCROLL_TABLE || r->action == ACT_SCROLL_OPTIONS) {
+        focus_field_ = 0;
+        begin_scroll_drag(r->action == ACT_SCROLL_TABLE ? 1 : 2, x, y);
+        invalidate();
+        return;
+    }
     if (r->action == ACT_FILTER) {
         focus_field_ = 1;
+        caret_pos_ = filter_text_.size();
     } else if (r->action == ACT_OPT_TEMPLATE && dialog_ == 1 && draft_.layout == 4) {
         focus_field_ = 2;
+        caret_pos_ = draft_.templ.size();
     } else {
         focus_field_ = 0;
     }
@@ -925,6 +1104,14 @@ void App::on_mouse_down(float x, float y)
 void App::on_mouse_up(float x, float y)
 {
     if (GetCapture() == hwnd_) ReleaseCapture();
+    if (scroll_drag_) {
+        scroll_drag_ = 0;
+        ui_.mouse_down = false;
+        ui_.pressed_action = 0;
+        ui_.pressed_param = 0;
+        invalidate();
+        return;
+    }
     ui_.mouse_down = false;
     int pa = ui_.pressed_action;
     unsigned long long pp = ui_.pressed_param;
@@ -959,15 +1146,17 @@ void App::on_right_click(float x, float y)
 
 void App::on_mouse_wheel(int delta, float x, float y)
 {
-    (void)x;
-    (void)y;
     if (dialog_ == 1) {
+        if (!opt_view_rect_.contains(x, y)) return;
         opt_scroll_ -= (float)delta / 120.0f * 56.0f;
         if (opt_scroll_ < 0.0f) opt_scroll_ = 0.0f;
+        if (opt_scroll_ > opt_max_scroll_) opt_scroll_ = opt_max_scroll_;
         invalidate();
     } else if (dialog_ == 0 && menu_kind_ == 0) {
+        if (!table_list_rect_.contains(x, y)) return;
         table_scroll_ -= (float)delta / 120.0f * 46.0f * 3.0f;
         if (table_scroll_ < 0.0f) table_scroll_ = 0.0f;
+        if (table_scroll_ > table_max_scroll_) table_scroll_ = table_max_scroll_;
         invalidate();
     }
 }
@@ -975,21 +1164,25 @@ void App::on_mouse_wheel(int delta, float x, float y)
 void App::on_char(wchar_t ch)
 {
     if (focus_field_ == 0) return;
+    std::wstring *field = nullptr;
     if (focus_field_ == 1) {
-        if (ch == 8) {
-            if (!filter_text_.empty()) filter_text_.pop_back();
-            table_scroll_ = 0.0f;
-        } else if (ch >= 32 && ch != 127) {
-            filter_text_ += ch;
-            table_scroll_ = 0.0f;
-        }
+        field = &filter_text_;
     } else if (focus_field_ == 2 && dialog_ == 1) {
         if (draft_.layout != 4) return;
-        if (ch == 8) {
-            if (!draft_.templ.empty()) draft_.templ.pop_back();
-        } else if (ch >= 32 && ch != 127) {
-            draft_.templ += ch;
+        field = &draft_.templ;
+    }
+    if (!field) return;
+    if (caret_pos_ > field->size()) caret_pos_ = field->size();
+    if (ch == 8) {
+        if (caret_pos_ > 0) {
+            field->erase(caret_pos_ - 1, 1);
+            caret_pos_--;
         }
+        if (focus_field_ == 1) table_scroll_ = 0.0f;
+    } else if (ch >= 32 && ch != 127) {
+        field->insert(field->begin() + (ptrdiff_t)caret_pos_, ch);
+        caret_pos_++;
+        if (focus_field_ == 1) table_scroll_ = 0.0f;
     }
     caret_on_ = true;
     invalidate();
@@ -1007,7 +1200,9 @@ void App::on_key_down(WPARAM key)
             dialog_ = 0;
         else if (focus_field_ == 1 && !filter_text_.empty()) {
             filter_text_.clear();
+            caret_pos_ = 0;
             table_scroll_ = 0.0f;
+            invalidate();
         } else {
             focus_field_ = 0;
         }
@@ -1017,6 +1212,46 @@ void App::on_key_down(WPARAM key)
     if (key == VK_BACK) {
         if (focus_field_ != 0) on_char(8);
         return;
+    }
+    if (focus_field_ != 0) {
+        std::wstring *field = nullptr;
+        if (focus_field_ == 1)
+            field = &filter_text_;
+        else if (focus_field_ == 2 && dialog_ == 1 && draft_.layout == 4)
+            field = &draft_.templ;
+        if (field) {
+            if (caret_pos_ > field->size()) caret_pos_ = field->size();
+            if (key == VK_LEFT) {
+                if (caret_pos_ > 0) caret_pos_--;
+                caret_on_ = true;
+                invalidate();
+                return;
+            }
+            if (key == VK_RIGHT) {
+                if (caret_pos_ < field->size()) caret_pos_++;
+                caret_on_ = true;
+                invalidate();
+                return;
+            }
+            if (key == VK_HOME) {
+                caret_pos_ = 0;
+                caret_on_ = true;
+                invalidate();
+                return;
+            }
+            if (key == VK_END) {
+                caret_pos_ = field->size();
+                caret_on_ = true;
+                invalidate();
+                return;
+            }
+            if (key == VK_DELETE) {
+                if (caret_pos_ < field->size()) field->erase(caret_pos_, 1);
+                caret_on_ = true;
+                invalidate();
+                return;
+            }
+        }
     }
     if (key == VK_RETURN) {
         if (focus_field_ == 1) {
@@ -1081,6 +1316,13 @@ void App::on_action(int action, unsigned long long param)
         break;
     case ACT_FILTER:
         focus_field_ = 1;
+        caret_pos_ = filter_text_.size();
+        break;
+    case ACT_FILTER_CLEAR:
+        filter_text_.clear();
+        table_scroll_ = 0.0f;
+        focus_field_ = 1;
+        caret_pos_ = 0;
         break;
     case ACT_CLEAR:
         if (!busy() && !entries_.empty()) clear_entries();
@@ -1289,6 +1531,7 @@ void App::handle_incoming(Incoming &msg)
         e.cover_format = std::move(msg.cover_format);
         e.source_size = msg.source_size;
         e.audio_size = msg.audio_size;
+        e.message = msg.detail;
         e.selected = (e.profile == NCM_PROFILE_CLASSIC);
         if (e.profile == NCM_PROFILE_CLASSIC) {
             e.state = ST_READY;
@@ -1302,31 +1545,45 @@ void App::handle_incoming(Incoming &msg)
             }
         } else {
             e.state = ST_UNSUPPORTED;
-            e.message = msg.detail;
         }
         entries_.push_back(std::move(e));
         break;
     }
     case IN_SCAN_DONE:
         if (scanning_jobs_ > 0) scanning_jobs_--;
-        if (msg.found == 0 && scanning_jobs_ == 0) {
+        if (msg.found == 0) {
             set_toast(0, L"没有找到 NCM 文件");
-            log_warn(L"扫描完成：没有找到 NCM 文件");
         } else {
-            log_info(L"扫描完成：本轮发现 %zu 个 NCM 文件", msg.found);
+            log_info(L"扫描完成：共加载 %zu 个文件条目", msg.found);
         }
         break;
+    case IN_EXPORT_STAGE: {
+        Entry *e = find_entry(msg.entry_id);
+        if (e) {
+            e->state = ST_CONVERTING;
+            e->message = "正在导出封面";
+        }
+        break;
+    }
     case IN_EXPORT_ITEM: {
         export_done_++;
         Entry *e = find_entry(msg.entry_id);
         if (msg.ok) {
-            log_info(L"已导出封面：%s", msg.path.c_str());
-            if (e) e->message = "已导出封面";
+            log_info(L"封面已导出：%s -> %s", e ? e->source.c_str() : L"", msg.path.c_str());
+            if (e) {
+                e->state = ST_DONE;
+                e->message = "封面已导出";
+                e->output = msg.path;
+            }
         } else {
             export_fail_++;
             if (export_first_error_.empty()) export_first_error_ = msg.message;
-            log_warn(L"导出封面失败：%s：%s", e ? e->source.c_str() : L"", msg.message.c_str());
-            if (e) e->message = to_utf8(msg.message);
+            log_error(L"导出封面失败：" + (e ? e->source : std::wstring()),
+                      L"输出目录：" + export_dir_ + L"\r\n错误详情：" + msg.message);
+            if (e) {
+                e->state = ST_FAILED;
+                e->message = to_utf8(msg.message);
+            }
         }
         break;
     }
@@ -1334,13 +1591,12 @@ void App::handle_incoming(Incoming &msg)
         exporting_ = false;
         if (export_fail_ > 0) {
             std::wstring text = L"已导出 " + std::to_wstring(export_done_ - export_fail_) + L" 个封面，" +
-                                std::to_wstring(export_fail_) + L" 个失败：" + export_first_error_;
+                                std::to_wstring(export_fail_) + L" 个失败";
             set_toast(2, text);
-            log_warn(L"封面导出存在失败：成功 %d 个，失败 %d 个，详情见 error.log",
-                     export_done_ - export_fail_, export_fail_);
+            log_warn(L"批量导出封面结束：成功 %d 个，失败 %d 个", export_done_ - export_fail_, export_fail_);
         } else {
             set_toast(0, L"已导出 " + std::to_wstring(export_done_) + L" 个封面");
-            log_info(L"封面导出完成：共 %d 个", export_done_);
+            log_info(L"批量导出封面结束：成功 %d 个，失败 0 个", export_done_);
         }
         break;
     }
@@ -1363,13 +1619,22 @@ void App::handle_incoming(Incoming &msg)
             ShowWindow(hwnd_, SW_RESTORE);
             SetForegroundWindow(hwnd_);
         }
-        if (!msg.paths.empty()) {
-            if (!busy()) {
-                add_paths(msg.paths);
-            } else {
-                set_toast(1, L"当前正在处理任务，请稍后再添加文件");
-            }
+        if (msg.paths.empty()) break;
+        if (busy()) {
+            log_warn(L"收到右键菜单转交的文件，但当前正忙，已忽略");
+            break;
         }
+        std::vector<std::wstring> files;
+        std::wstring joined;
+        for (const auto &p : msg.paths) {
+            if (!file_exists(p)) continue;
+            files.push_back(p);
+            if (!joined.empty()) joined += L"；";
+            joined += p;
+        }
+        if (files.empty()) break;
+        log_info(L"从右键菜单添加 %zu 个文件：%s", files.size(), joined.c_str());
+        add_paths(files);
         break;
     }
     default:
@@ -1381,7 +1646,7 @@ void App::handle_incoming(Incoming &msg)
 
 void App::add_paths(const std::vector<std::wstring> &paths)
 {
-    if (paths.empty() || !scan_) return;
+    if (paths.empty() || !scan_ || busy()) return;
     std::wstring joined;
     for (const auto &p : paths) {
         if (!joined.empty()) joined += L"；";
@@ -1519,7 +1784,8 @@ void App::open_folder(const std::wstring &path)
 
 void App::open_output()
 {
-    ensure_directory(output_dir_);
+    if (!ensure_directory(output_dir_))
+        log_warn(L"创建输出目录失败：%s", output_dir_.c_str());
     open_folder(output_dir_);
 }
 
@@ -1539,7 +1805,7 @@ void App::clear_entries()
     if (busy()) return;
     if (scan_) {
         std::lock_guard<std::mutex> lock(scan_->path_mutex);
-        for (const auto &e : entries_) scan_->known.erase(lowercase_path(e.source));
+        for (const auto &e : entries_) scan_->known.erase(e.source);
     }
     entries_.clear();
     selected_id_ = 0;
@@ -1555,7 +1821,7 @@ void App::remove_entry(unsigned long long id)
         if (it->id == id) {
             if (scan_) {
                 std::lock_guard<std::mutex> lock(scan_->path_mutex);
-                scan_->known.erase(lowercase_path(it->source));
+                scan_->known.erase(it->source);
             }
             entries_.erase(it);
             if (selected_id_ == id) selected_id_ = 0;
@@ -1571,11 +1837,11 @@ void App::remove_selected()
     if (scan_) {
         std::lock_guard<std::mutex> lock(scan_->path_mutex);
         for (const auto &e : entries_) {
-            if (e.selected && is_convertible(e)) scan_->known.erase(lowercase_path(e.source));
+            if (e.selected) scan_->known.erase(e.source);
         }
     }
     entries_.erase(std::remove_if(entries_.begin(), entries_.end(),
-                                  [&](const Entry &e) { return e.selected && is_convertible(e); }),
+                                  [&](const Entry &e) { return e.selected; }),
                    entries_.end());
     if (selected_id_ && !find_entry(selected_id_)) selected_id_ = 0;
     invalidate();
@@ -1583,29 +1849,27 @@ void App::remove_selected()
 
 void App::apply_selection_mode(int mode)
 {
-    switch (mode) {
-    case 0:
+    if (busy()) return;
+    if (mode == 4) {
         for (auto &e : entries_) {
-            if (is_convertible(e)) e.selected = true;
+            if (is_convertible(e)) e.selected = false;
         }
-        break;
-    case 1:
-        for (auto &e : entries_) e.selected = is_convertible(e) && e.state == ST_FAILED;
-        break;
-    case 2:
-        for (auto &e : entries_)
-            e.selected = is_convertible(e) && e.state != ST_DONE && e.state != ST_SKIPPED;
-        break;
-    case 3:
-        for (auto &e : entries_) {
-            if (e.state == ST_DONE || e.state == ST_SKIPPED) e.selected = false;
+        invalidate();
+        return;
+    }
+    auto rows = visible_rows();
+    for (size_t index : rows) {
+        Entry &e = entries_[index];
+        if (!is_convertible(e)) continue;
+        switch (mode) {
+        case 0: e.selected = true; break;
+        case 1: e.selected = (e.state == ST_FAILED); break;
+        case 2: e.selected = (e.state != ST_DONE && e.state != ST_SKIPPED); break;
+        case 3:
+            e.selected = e.selected && e.state != ST_DONE && e.state != ST_SKIPPED;
+            break;
+        default: break;
         }
-        break;
-    case 4:
-        for (auto &e : entries_) e.selected = false;
-        break;
-    default:
-        break;
     }
     invalidate();
 }
@@ -1648,6 +1912,7 @@ void App::start_conversion()
     }
     session_ = session;
     converting_ = true;
+    batch_cancelled_ = false;
     batch_warnings_.clear();
     batch_errors_ = 0;
     first_error_.clear();
@@ -1656,19 +1921,27 @@ void App::start_conversion()
         if (e) {
             e->state = ST_QUEUED;
             e->progress = 0;
-            e->message.clear();
+            e->message = "等待转换";
         }
     }
+    save_settings(config_root_, settings_);
     SetTimer(hwnd_, 1, 40, NULL);
-    log_info(L"开始转换：%zu 个文件，输出目录：%s", active_ids_.size(), output_dir_.c_str());
+    log_info(L"开始转换：%zu 个文件；输出目录：%s；目录结构：%s；命名格式：%s；冲突策略：%s；原文件处理：%s；写入标签：%d；写入封面：%d；导出封面：%d；M3U8：%d",
+             active_ids_.size(), output_dir_.c_str(), layout_label(settings_.options.layout),
+             name_format_label(settings_.options.name_format), conflict_label(settings_.options.conflict),
+             cleanup_label(settings_.options.source_cleanup), settings_.options.tags ? 1 : 0,
+             settings_.options.cover ? 1 : 0, settings_.options.export_cover ? 1 : 0,
+             settings_.options.playlist ? 1 : 0);
     invalidate();
 }
 
 void App::cancel_conversion()
 {
     if (!session_ || !converting_) return;
+    batch_cancelled_ = true;
     ncm_session_cancel(session_);
-    log_info(L"用户取消转换");
+    log_info(L"用户请求取消当前任务");
+    set_toast(0, L"正在取消转换并清理临时文件");
     invalidate();
 }
 
@@ -1794,12 +2067,8 @@ void App::finish_session()
         log_warn(L"转换警告：%s", w.c_str());
         set_toast(1, w);
     }
-    if (batch_errors_ == 0 && batch_warnings_.empty() && (done > 0 || skipped > 0)) {
-        std::wstring text = L"转换完成：成功 " + std::to_wstring(done) + L" 个";
-        if (skipped > 0) text += L"，跳过 " + std::to_wstring(skipped) + L" 个";
-        set_toast(0, text);
-    }
-    log_info(L"批量转换结束：成功 %d，跳过 %d，失败 %d", done, skipped, failed);
+    log_info(L"批量转换结束：完成 %d 个，跳过 %d 个，失败 %d 个%s", done, skipped, failed,
+             batch_cancelled_ ? L"（已取消）" : L"");
     invalidate();
 }
 
@@ -1811,13 +2080,17 @@ void App::export_covers()
     std::vector<size_t> selected = selected_convertible();
     if (selected.empty()) return;
     std::wstring target = settings_.cover_output_dir;
-    if (target.empty()) {
+    if (!target.empty()) {
+        if (!ensure_directory(target)) {
+            log_error(L"无法创建封面保存目录", L"封面目录：" + target);
+            set_toast(2, L"无法创建封面保存目录：" + target);
+            invalidate();
+            return;
+        }
+    } else {
         std::wstring picked;
         if (!choose_folder_dialog_title(L"选择封面保存目录", output_dir_, picked)) return;
         target = picked;
-        settings_.cover_output_dir = picked;
-        save_settings(config_root_, settings_);
-        log_info(L"封面保存目录已设为：%s", picked.c_str());
     }
     std::string templ_utf8;
     ncm_options opt;
@@ -1832,8 +2105,11 @@ void App::export_covers()
     for (size_t i = 0; i < selected.size(); ++i) {
         Entry &e = entries_[selected[i]];
         jobs.push_back(ExportJob{e.id, e.source, e.input_root, (unsigned)(i + 1)});
+        e.state = ST_QUEUED;
+        e.message = "等待导出封面";
     }
     exporting_ = true;
+    export_dir_ = target;
     export_total_ = (int)jobs.size();
     export_done_ = 0;
     export_fail_ = 0;
@@ -1843,6 +2119,10 @@ void App::export_covers()
     std::thread([inbox, jobs, opt, templ_utf8, dir]() mutable {
         opt.template_ = templ_utf8.c_str();
         for (const ExportJob &job : jobs) {
+            Incoming stage;
+            stage.kind = IN_EXPORT_STAGE;
+            stage.entry_id = job.id;
+            inbox->push(std::move(stage));
             Incoming msg;
             msg.kind = IN_EXPORT_ITEM;
             msg.entry_id = job.id;
@@ -1877,7 +2157,7 @@ void App::export_covers()
         done.kind = IN_EXPORT_DONE;
         inbox->push(std::move(done));
     }).detach();
-    log_info(L"开始导出封面：%zu 个文件 -> %s", jobs.size(), target.c_str());
+    log_info(L"开始批量导出封面：%zu 个文件，输出目录：%s", jobs.size(), target.c_str());
     invalidate();
 }
 
@@ -1948,7 +2228,6 @@ void App::toggle_shell_menu(bool enabled)
     } else {
         settings_error_ = L"设置右键菜单失败：" + err;
         log_warn(L"%s", settings_error_.c_str());
-        set_toast(2, settings_error_);
     }
     invalidate();
 }

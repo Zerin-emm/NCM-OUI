@@ -42,6 +42,7 @@ enum RowState {
 enum IncomingKind {
     IN_SCAN_ENTRY = 1,
     IN_SCAN_DONE,
+    IN_EXPORT_STAGE,
     IN_EXPORT_ITEM,
     IN_EXPORT_DONE,
     IN_UPDATE_DONE,
@@ -59,6 +60,7 @@ enum Action {
     ACT_NETEASE,
     ACT_SELECT_MENU,
     ACT_FILTER,
+    ACT_FILTER_CLEAR,
     ACT_CLEAR,
     ACT_REMOVE_SELECTED,
     ACT_EXPORT_COVER,
@@ -66,6 +68,8 @@ enum Action {
     ACT_SORT,
     ACT_ROW,
     ACT_ROW_CHECK,
+    ACT_SCROLL_TABLE,
+    ACT_SCROLL_OPTIONS,
     ACT_EMPTY_FILES,
     ACT_EMPTY_FOLDER,
     ACT_EMPTY_NETEASE,
@@ -254,10 +258,7 @@ struct Inbox {
 };
 
 struct PathLess {
-    bool operator()(const std::wstring &a, const std::wstring &b) const
-    {
-        return lowercase_path(a) < lowercase_path(b);
-    }
+    bool operator()(const std::wstring &a, const std::wstring &b) const { return a < b; }
 };
 
 struct ScanShared {
@@ -268,6 +269,8 @@ struct ScanShared {
     std::deque<std::vector<std::wstring>> jobs;
     bool stop = false;
 };
+
+class GuiDropTarget;
 
 class App {
 public:
@@ -283,6 +286,8 @@ public:
     void on_right_click(float x, float y);
     void on_mouse_move(float x, float y);
     void on_mouse_wheel(int delta, float x, float y);
+    void begin_scroll_drag(int target, float x, float y);
+    void update_scroll_drag(float x, float y);
     void on_char(wchar_t ch);
     void on_key_down(WPARAM key);
     void drain_inbox();
@@ -324,8 +329,11 @@ public:
     void start_threads();
     void stop_threads();
 
-    bool busy() const { return converting_ || exporting_; }
-    bool is_convertible(const Entry &e) const { return e.profile == NCM_PROFILE_CLASSIC; }
+    bool busy() const { return scanning_jobs_ > 0 || converting_ || exporting_; }
+    bool is_convertible(const Entry &e) const
+    {
+        return e.profile == NCM_PROFILE_CLASSIC && !e.source_removed;
+    }
     std::vector<size_t> visible_rows() const;
     std::vector<size_t> selected_convertible() const;
     bool all_visible_selected() const;
@@ -394,11 +402,13 @@ public:
     bool sort_asc_ = true;
     std::wstring filter_text_;
     int focus_field_ = 0;
+    size_t caret_pos_ = 0;
     bool caret_on_ = true;
     float table_scroll_ = 0.0f;
     int scanning_jobs_ = 0;
 
     bool converting_ = false;
+    bool batch_cancelled_ = false;
     ncm_session *session_ = nullptr;
     std::vector<unsigned long long> active_ids_;
     std::vector<std::wstring> batch_warnings_;
@@ -406,6 +416,7 @@ public:
     std::wstring first_error_;
 
     bool exporting_ = false;
+    std::wstring export_dir_;
     int export_total_ = 0;
     int export_done_ = 0;
     int export_fail_ = 0;
@@ -457,4 +468,17 @@ public:
     std::vector<std::wstring> launch_paths_;
 
     bool mouse_tracking_ = false;
+    int scroll_drag_ = 0; // 0=无 1=表格 2=选项弹窗
+    float scroll_drag_dy_ = 0.0f;
+    float table_max_scroll_ = 0.0f;
+    float opt_max_scroll_ = 0.0f;
+    RectF table_list_rect_;
+    RectF table_track_;
+    RectF table_thumb_;
+    RectF opt_view_rect_;
+    RectF opt_track_;
+    RectF opt_thumb_;
+    bool drag_hover_ = false;
+    GuiDropTarget *drop_target_ = nullptr;
+    bool ole_drop_registered_ = false;
 };

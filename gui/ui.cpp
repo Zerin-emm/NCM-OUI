@@ -13,7 +13,7 @@ D2D1_RECT_F d2d(const RectF &r, float scale)
     return D2D1::RectF(r.l * scale, r.t * scale, r.r * scale, r.b * scale);
 }
 
-const wchar_t *const kFontFamily = L"Microsoft YaHei UI";
+const wchar_t *const kFontFamily = L"DengXian";
 
 } // namespace
 
@@ -26,6 +26,7 @@ void Ui::begin(ID2D1HwndRenderTarget *target, ID2D1Factory *f, IDWriteFactory *d
     pal = p;
     scale = sc;
     regions.clear();
+    tooltips_.clear();
     has_clip_ = false;
 }
 
@@ -125,10 +126,34 @@ ID2D1StrokeStyle *Ui::dash_style()
 void Ui::stroke_dashed_round(RectF r, float rad, uint32_t col)
 {
     if (!rt) return;
-    ID2D1SolidColorBrush *b = brush(col);
-    if (!b) return;
-    D2D1_ROUNDED_RECT rr = {d2d(r, scale), rad * scale, rad * scale};
-    rt->DrawRoundedRectangle(rr, b, 1.2f * scale, dash_style());
+    struct Pt {
+        float x, y;
+    };
+    const float rr = std::min(rad, std::min(r.w(), r.h()) * 0.5f);
+    const Pt path[9] = {
+        {r.l + rr, r.t}, {r.r - rr, r.t}, {r.r, r.t + rr}, {r.r, r.b - rr}, {r.r - rr, r.b},
+        {r.l + rr, r.b}, {r.l, r.b - rr}, {r.l, r.t + rr}, {r.l + rr, r.t},
+    };
+    const float dash = 6.0f;
+    const float gap = 6.0f;
+    float carry = 0.0f;
+    for (int i = 0; i < 8; ++i) {
+        const Pt a = path[i];
+        const Pt b = path[i + 1];
+        const float dx = b.x - a.x;
+        const float dy = b.y - a.y;
+        const float length = sqrtf(dx * dx + dy * dy);
+        if (length <= 0.0001f) continue;
+        float t = carry;
+        while (t < length) {
+            const float t0 = t / length;
+            const float t1 = std::min(t + dash, length) / length;
+            line(a.x + dx * t0, a.y + dy * t0, a.x + dx * t1, a.y + dy * t1, col, 1.2f);
+            t += dash + gap;
+        }
+        carry = fmodf(carry - length, dash + gap);
+        if (carry < 0.0f) carry += dash + gap;
+    }
 }
 
 void Ui::line(float x1, float y1, float x2, float y2, uint32_t col, float width)
@@ -260,7 +285,7 @@ IDWriteTextFormat *Ui::format(float size, bool bold, int align, bool vcenter, bo
     if (it != formats_.end()) return it->second;
     IDWriteTextFormat *fmt = nullptr;
     HRESULT hr = dwrite->CreateTextFormat(kFontFamily, NULL,
-                                          bold ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+                                          bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
                                           DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
                                           size * scale, L"zh-cn", &fmt);
     if (FAILED(hr) || !fmt) return nullptr;
@@ -364,78 +389,131 @@ void Ui::add_region(RectF r, int action, unsigned long long param, int cursor)
     add_region_internal(r, action, param, cursor);
 }
 
-float Ui::button_width(const std::wstring &label, int icon, float size)
+float Ui::button_width(const std::wstring &label, int icon, int kind, float size)
 {
-    float width = 28.0f + text_width(label, size, false);
-    if (icon != ICON_NONE) width += 15.0f + 6.0f;
+    const float pad_x = kind == BTN_GHOST ? 8.0f : 12.0f;
+    float width = pad_x * 2.0f + text_width(label, size, kind == BTN_PRIMARY);
+    if (icon != ICON_NONE) width += 16.0f + 6.0f;
     return width;
 }
 
 void Ui::button(RectF r, const std::wstring &label, int icon, int kind, bool enabled, bool active,
                 int action, unsigned long long param)
 {
-    bool hot = enabled && is_hot(action, param);
-    bool pressed = enabled && is_pressed(action, param);
+    (void)active;
+    const bool hot = enabled && is_hot(action, param);
+    const bool pressed = enabled && is_pressed(action, param);
+    const float pad_x = kind == BTN_GHOST ? 8.0f : 12.0f;
     uint32_t fg = pal->text;
+    uint32_t bg = 0;
+    uint32_t border = 0;
+    bool has_bg = true;
+    bool has_border = true;
+    const uint32_t transparent = 0x00000000u;
     if (kind == BTN_PRIMARY) {
-        uint32_t bg;
-        if (!enabled)
-            bg = pal->elevated;
-        else if (pressed)
+        if (!enabled) {
+            bg = pal->surface_soft;
+            border = pal->border_subtle;
+        } else if (pressed) {
             bg = pal->primary_pressed;
-        else if (hot)
+            border = bg;
+        } else if (hot) {
             bg = pal->primary_hover;
-        else
+            border = bg;
+        } else {
             bg = pal->primary;
-        fill_round(r, 5.0f, bg);
+            border = bg;
+        }
         fg = enabled ? pal->on_accent : pal->disabled;
     } else if (kind == BTN_SECONDARY) {
-        uint32_t bg = pressed ? pal->pressed : (hot ? pal->hover : pal->surface);
-        fill_round(r, 5.0f, bg);
-        stroke_round(r, 5.0f, hot ? pal->border : pal->border_subtle, 1.0f);
-        if (active) stroke_round(r, 5.0f, pal->primary, 1.2f);
+        if (!enabled) {
+            bg = pal->surface_soft;
+            border = pal->border_subtle;
+        } else if (pressed) {
+            bg = pal->pressed;
+            border = pal->border_subtle;
+        } else if (hot) {
+            bg = pal->hover;
+            border = pal->border;
+        } else {
+            bg = pal->elevated;
+            border = pal->border;
+        }
         fg = enabled ? pal->text : pal->disabled;
     } else {
-        if (active)
-            fill_round(r, 5.0f, pal->selection);
-        else if (pressed)
-            fill_round(r, 5.0f, pal->pressed);
-        else if (hot)
-            fill_round(r, 5.0f, pal->hover);
-        if (active) stroke_round(r, 5.0f, pal->selection_border, 1.0f);
+        if (!enabled) {
+            bg = transparent;
+            border = transparent;
+            has_bg = false;
+            has_border = false;
+        } else if (pressed) {
+            bg = pal->pressed;
+            border = transparent;
+            has_border = false;
+        } else if (hot) {
+            bg = pal->hover;
+            border = transparent;
+            has_border = false;
+        } else {
+            has_bg = false;
+            has_border = false;
+        }
         fg = enabled ? pal->text : pal->disabled;
     }
-    float x = r.l + 14.0f;
+    const float rounding = 4.0f;
+    if (has_bg) fill_round(r, rounding, bg);
+    if (has_border) stroke_round(r, rounding, border, 1.0f);
+    float x = r.l + pad_x;
     if (icon != ICON_NONE) {
-        this->icon(icon, x + 7.5f, r.cy(), 15.0f, fg);
-        x += 15.0f + 6.0f;
+        this->icon(icon, x + 8.0f, r.cy(), 16.0f, fg);
+        x += 16.0f + 6.0f;
     }
-    text(mkrect(x, r.t, r.r - 4.0f, r.b), label, 13.0f, fg, false, 0, true, true);
+    text(mkrect(x, r.t, r.r - 4.0f, r.b), label, 13.0f, fg, kind == BTN_PRIMARY, 0, true, true);
     if (enabled) add_region(r, action, param, 1);
 }
 
 void Ui::checkbox(RectF box, const std::wstring &label, bool value, bool enabled, int action,
                   unsigned long long param, bool tri_indeterminate)
 {
-    bool hot = enabled && is_hot(action, param);
-    float radius = 3.0f;
+    const bool hot = enabled && is_hot(action, param);
+    const bool pressed = enabled && is_pressed(action, param);
+    const float rounding = 4.0f;
     if (value || tri_indeterminate) {
-        fill_round(box, radius, enabled ? pal->primary : pal->muted);
+        uint32_t fill;
+        if (!enabled)
+            fill = pal->surface_soft;
+        else if (pressed)
+            fill = pal->primary_pressed;
+        else if (hot)
+            fill = pal->primary_hover;
+        else
+            fill = pal->primary;
+        const uint32_t border = enabled ? fill : pal->border_subtle;
+        fill_round(box, rounding, fill);
+        stroke_round(box, rounding, border, 1.0f);
+        const uint32_t mark = enabled ? pal->on_accent : pal->disabled;
         if (tri_indeterminate) {
-            line(box.l + 4.0f, box.cy(), box.r - 4.0f, box.cy(), pal->on_accent, 1.8f);
+            line(box.l + 4.0f, box.cy(), box.r - 4.0f, box.cy(), mark, 1.8f);
         } else {
-            float pts[6] = {box.l + 3.9f, box.t + 9.4f, box.l + 7.6f, box.t + 13.0f, box.l + 14.2f,
-                            box.t + 5.2f};
-            polyline(pts, 3, pal->on_accent, 1.9f);
+            float p1[4] = {box.l + 4.0f, box.cy() + 0.2f, box.cx() - 0.8f, box.b - 5.0f};
+            float p2[4] = {box.cx() - 0.8f, box.b - 5.0f, box.r - 4.0f, box.t + 5.0f};
+            polyline(p1, 2, mark, 1.9f);
+            polyline(p2, 2, mark, 1.9f);
         }
+    } else if (!enabled) {
+        fill_round(box, rounding, pal->surface_soft);
+        stroke_round(box, rounding, pal->border_subtle, 1.3f);
+    } else if (hot) {
+        fill_round(box, rounding, pal->hover);
+        stroke_round(box, rounding, pal->muted, 1.3f);
     } else {
-        fill_round(box, radius, pal->surface);
-        stroke_round(box, radius, hot ? pal->primary : pal->border, 1.2f);
+        fill_round(box, rounding, pal->elevated);
+        stroke_round(box, rounding, pal->border_strong, 1.3f);
     }
     float tw = text_width(label, 13.0f, false);
     if (!label.empty()) {
         text(mkrect(box.r + 8.0f, box.t - 2.0f, box.r + 8.0f + tw + 4.0f, box.b + 2.0f), label, 13.0f,
-             enabled ? pal->text : pal->disabled, false, 0, false, true);
+             enabled ? pal->text : pal->muted, false, 0, false, true);
     }
     if (enabled) add_region(mkrect(box.l - 2.0f, box.t - 2.0f, box.r + 8.0f + tw + 4.0f, box.b + 2.0f),
                             action, param, 1);
@@ -443,22 +521,22 @@ void Ui::checkbox(RectF box, const std::wstring &label, bool value, bool enabled
 
 float Ui::pill_width(const std::wstring &label, float size)
 {
-    return text_width(label, size, false) + 16.0f;
+    return text_width(label, size, true) + 16.0f;
 }
 
 float Ui::pill_at(const std::wstring &label, float x, float cy, uint32_t fg, uint32_t bg, float size)
 {
     float w = pill_width(label, size);
     RectF r = mkrect(x, cy - 10.0f, x + w, cy + 10.0f);
-    fill_round(r, 10.0f, bg);
-    text(r, label, size, fg, false, 1, false, true);
+    fill_round(r, 4.0f, bg);
+    text(r, label, size, fg, true, 1, false, true);
     return w;
 }
 
 void Ui::pill(RectF r, const std::wstring &label, uint32_t fg, uint32_t bg, float size)
 {
-    fill_round(r, r.h() * 0.5f, bg);
-    text(r, label, size, fg, false, 1, false, true);
+    fill_round(r, 4.0f, bg);
+    text(r, label, size, fg, true, 1, false, true);
 }
 
 void Ui::progress_bar(RectF r, int percent, uint32_t bg, uint32_t fg)
@@ -468,16 +546,133 @@ void Ui::progress_bar(RectF r, int percent, uint32_t bg, uint32_t fg)
     if (percent <= 0) return;
     if (percent > 100) percent = 100;
     float w = r.w() * (float)percent / 100.0f;
-    if (w < r.h()) w = r.h();
-    if (w > r.w()) w = r.w();
     fill_round(mkrect(r.l, r.t, r.l + w, r.b), rad, fg);
 }
 
 void Ui::app_mark(float x, float y, float size)
 {
-    fill_round(mkrect(x, y, x + size, y + size), size * 0.28f, pal->primary);
-    text(mkrect(x, y - size * 0.04f, x + size, y + size - size * 0.04f), L"N", size * 0.62f,
-         pal->on_accent, true, 1, false, true);
+    const uint32_t brand = 0xFF60CDFF;
+    fill_round(mkrect(x, y, x + size, y + size), size * 0.24f, brand);
+    const float stroke = std::max(size * 0.09f, 2.0f);
+    const float ratios[4] = {0.28f, 0.43f, 0.58f, 0.73f};
+    const float heights[4] = {0.30f, 0.52f, 0.52f, 0.30f};
+    const float cx = x + size * 0.5f;
+    const float cy = y + size * 0.5f;
+    for (int i = 0; i < 4; ++i) {
+        const float px = x + size * ratios[i];
+        const float half = size * heights[i] * 0.5f;
+        line(px, cy - half, px, cy + half, 0xFF000000, stroke);
+    }
+    (void)cx;
+}
+
+void Ui::search_box(RectF r, const std::wstring &value, const std::wstring &hint, bool focused,
+                    bool caret_on, int action, unsigned long long param, int clear_action, int caret_pos)
+{
+    const Palette &p = *pal;
+    const bool hovered = r.contains(mx, my);
+    fill_round(r, 4.0f, hovered ? p.hover : p.elevated);
+    stroke_round(r, 4.0f, p.border, 1.0f);
+    const float icon_cx = r.l + 10.0f + 7.0f;
+    icon(ICON_SEARCH, icon_cx, r.cy(), 14.0f, p.muted);
+    const float text_l = icon_cx + 7.0f + 2.0f;
+    const float text_r = value.empty() ? r.r - 10.0f : r.r - 30.0f;
+    if (value.empty()) {
+        text(mkrect(text_l, r.t, text_r, r.b), hint, 13.0f, p.muted, false, 0, true, true);
+        if (focused && caret_on && caret_pos == 0) line(text_l, r.t + 7.0f, text_l, r.b - 7.0f, p.text, 1.2f);
+    } else {
+        text(mkrect(text_l, r.t, text_r, r.b), value, 13.0f, p.text, false, 0, false, true);
+        if (caret_on) {
+            size_t pos = caret_pos >= 0 && (size_t)caret_pos <= value.size() ? (size_t)caret_pos : value.size();
+            float tw = text_width(value.substr(0, pos), 13.0f, false);
+            if (tw > text_r - text_l) tw = text_r - text_l;
+            line(text_l + tw, r.t + 7.0f, text_l + tw, r.b - 7.0f, p.text, 1.2f);
+        }
+        RectF cr = mkrect(r.r - 26.0f, r.cy() - 9.0f, r.r - 8.0f, r.cy() + 9.0f);
+        const bool chot = is_hot(clear_action, param);
+        const uint32_t ccol = chot ? p.text : p.muted;
+        const float cx = cr.cx(), cy = cr.cy(), s = 4.0f;
+        line(cx - s, cy - s, cx + s, cy + s, ccol, 1.4f);
+        line(cx + s, cy - s, cx - s, cy + s, ccol, 1.4f);
+        add_region(r, action, param, 0);
+        add_region(cr, clear_action, param, 1);
+    }
+    if (value.empty()) add_region(r, action, param, 0);
+    if (focused) line(r.l + 1.0f, r.b - 1.0f, r.r - 1.0f, r.b - 1.0f, p.primary, 2.0f);
+}
+
+void Ui::text_input(RectF r, const std::wstring &value, const std::wstring &hint, bool enabled,
+                    bool focused, bool caret_on, int caret_pos)
+{
+    const Palette &p = *pal;
+    const bool hovered = enabled && r.contains(mx, my);
+    const uint32_t bg = !enabled ? p.surface_soft : (hovered ? p.hover : p.elevated);
+    const uint32_t border = enabled ? p.border : p.border_subtle;
+    fill_round(r, 4.0f, bg);
+    stroke_round(r, 4.0f, border, 1.0f);
+    line(r.l + 1.0f, r.b - 0.5f, r.r - 1.0f, r.b - 0.5f, enabled ? p.border_strong : p.border_subtle, 1.0f);
+    const RectF inner = mkrect(r.l + 10.0f, r.t + 3.0f, r.r - 10.0f, r.b - 3.0f);
+    if (value.empty()) {
+        text(mkrect(inner.l, inner.t, inner.r, inner.b), hint, 13.0f, enabled ? p.disabled : p.muted, false,
+             0, true, true);
+    } else {
+        const float maxw = inner.w();
+        std::wstring shown = value;
+        float total = text_width(value, 13.0f, false);
+        if (total > maxw) {
+            size_t cut = 0;
+            while (cut < shown.size() && text_width(shown.substr(cut), 13.0f, false) > maxw) cut++;
+            shown = shown.substr(cut);
+        }
+        text(mkrect(inner.l, inner.t, inner.r, inner.b), shown, 13.0f, enabled ? p.text : p.disabled, false, 0,
+             false, true);
+        if (focused && caret_on) {
+            size_t pos = caret_pos >= 0 && (size_t)caret_pos <= value.size() ? (size_t)caret_pos : value.size();
+            float tw = text_width(value.substr(0, pos), 13.0f, false);
+            if (tw > maxw) tw = maxw;
+            line(inner.l + tw, inner.t + 4.0f, inner.l + tw, inner.b - 4.0f, p.text, 1.2f);
+        }
+    }
+    if (focused) line(r.l + 1.0f, r.b - 1.0f, r.r - 1.0f, r.b - 1.0f, p.primary, 2.0f);
+}
+
+void Ui::tooltip(RectF r, const std::wstring &text)
+{
+    if (text.empty()) return;
+    TooltipInfo info;
+    info.rect = r;
+    info.text = text;
+    tooltips_.push_back(info);
+}
+
+void Ui::clear_tooltips()
+{
+    tooltips_.clear();
+}
+
+void Ui::draw_tooltip(float client_w, float client_h)
+{
+    if (tooltips_.empty() || !pal || !rt) return;
+    if (mx < 0.0f || my < 0.0f) return;
+    for (auto it = tooltips_.rbegin(); it != tooltips_.rend(); ++it) {
+        if (!it->rect.contains(mx, my)) continue;
+        const Palette &p = *pal;
+        const float tw = text_width(it->text, 12.0f, false);
+        const float w = tw + 16.0f;
+        const float h = 24.0f;
+        float x = mx + 12.0f;
+        float y = my + 20.0f;
+        if (x + w > client_w - 4.0f) x = client_w - 4.0f - w;
+        if (y + h > client_h - 4.0f) y = my - 8.0f - h;
+        if (x < 4.0f) x = 4.0f;
+        if (y < 4.0f) y = 4.0f;
+        RectF box = mkrect(x, y, x + w, y + h);
+        fill_round(mkrect(box.l, box.t + 2.0f, box.r, box.b + 2.0f), 4.0f, p.shadow);
+        fill_round(box, 4.0f, p.surface);
+        stroke_round(box, 4.0f, p.border_subtle, 1.0f);
+        text(box, it->text, 12.0f, p.text, false, 1, false, true);
+        return;
+    }
 }
 
 void Ui::scrim(RectF r, int action, unsigned long long param)
@@ -488,108 +683,134 @@ void Ui::scrim(RectF r, int action, unsigned long long param)
 
 void Ui::icon(int kind, float cx, float cy, float size, uint32_t col)
 {
-    float half = size * 0.5f;
-    float x0 = cx - half;
-    float y0 = cy - half;
-    auto px = [&](float nx) { return x0 + nx * size; };
-    auto py = [&](float ny) { return y0 + ny * size; };
-    float w = std::max(1.15f, size * 0.085f);
+    if (kind == ICON_DROPZONE) {
+        const float sc = size / 48.0f;
+        const float l = cx - size * 0.5f;
+        const float t = cy - size * 0.5f;
+        RectF box = mkrect(l + 4.0f * sc, t + 4.0f * sc, l + 44.0f * sc, t + 44.0f * sc);
+        fill_round(box, 12.0f * sc, pal->selection);
+        stroke_round(box, 12.0f * sc, pal->selection_border, 1.3f * sc);
+        const float bars[4][3] = {
+            {15.0f, 22.0f, 28.0f}, {21.0f, 16.0f, 32.0f}, {27.0f, 13.0f, 35.0f}, {33.0f, 20.0f, 29.0f}};
+        for (int i = 0; i < 4; ++i) {
+            line(l + bars[i][0] * sc, t + bars[i][1] * sc, l + bars[i][0] * sc, t + bars[i][2] * sc,
+                 pal->primary, 2.6f * sc);
+        }
+        return;
+    }
+    const float sc = size / 16.0f;
+    const float l = cx - size * 0.5f;
+    const float t = cy - size * 0.5f;
+    auto X = [&](float v) { return l + v * sc; };
+    auto Y = [&](float v) { return t + v * sc; };
+    const float w = 1.55f * sc;
+    auto seg = [&](float x1, float y1, float x2, float y2) { line(X(x1), Y(y1), X(x2), Y(y2), col, w); };
 
     switch (kind) {
     case ICON_FILE_PLUS: {
-        float outline[10] = {px(0.26f), py(0.10f), px(0.60f), py(0.10f), px(0.78f), py(0.28f),
-                             px(0.78f), py(0.90f), px(0.26f), py(0.90f)};
+        float outline[10] = {X(4.0f),  Y(2.2f),  X(9.5f),  Y(2.2f),  X(12.5f), Y(5.2f),
+                             X(12.5f), Y(13.8f), X(4.0f),  Y(13.8f)};
         polyline(outline, 5, col, w, true);
-        line(px(0.42f), py(0.56f), px(0.64f), py(0.56f), col, w);
-        line(px(0.53f), py(0.44f), px(0.53f), py(0.68f), col, w);
+        seg(9.3f, 2.3f, 9.3f, 5.4f);
+        seg(9.3f, 5.4f, 12.4f, 5.4f);
+        seg(8.2f, 7.6f, 8.2f, 11.4f);
+        seg(6.3f, 9.5f, 10.1f, 9.5f);
         break;
     }
     case ICON_FOLDER:
     case ICON_FOLDER_PLUS:
     case ICON_MUSIC_FOLDER:
     case ICON_FOLDER_OPEN: {
-        float folder[10] = {px(0.10f), py(0.28f), px(0.40f), py(0.28f), px(0.48f), py(0.38f),
-                            px(0.88f), py(0.38f), px(0.88f), py(0.82f)};
-        polyline(folder, 5, col, w, false);
-        line(px(0.10f), py(0.82f), px(0.88f), py(0.82f), col, w);
-        line(px(0.10f), py(0.28f), px(0.10f), py(0.82f), col, w);
+        float folder[12] = {X(2.2f),  Y(4.2f),  X(6.2f),  Y(4.2f),  X(7.6f),  Y(5.8f),
+                            X(13.8f), Y(5.8f),  X(13.8f), Y(12.8f), X(2.2f),  Y(12.8f)};
+        polyline(folder, 6, col, w, true);
         if (kind == ICON_FOLDER_PLUS) {
-            line(px(0.42f), py(0.60f), px(0.66f), py(0.60f), col, w);
-            line(px(0.54f), py(0.48f), px(0.54f), py(0.72f), col, w);
+            seg(8.0f, 7.4f, 8.0f, 11.2f);
+            seg(6.1f, 9.3f, 9.9f, 9.3f);
         } else if (kind == ICON_MUSIC_FOLDER) {
-            fill_ellipse(px(0.40f), py(0.65f), size * 0.075f, size * 0.06f, col);
-            line(px(0.46f), py(0.64f), px(0.46f), py(0.46f), col, w);
-            line(px(0.46f), py(0.46f), px(0.62f), py(0.51f), col, w);
+            seg(8.8f, 7.1f, 8.8f, 10.7f);
+            seg(8.8f, 7.1f, 10.8f, 6.7f);
+            fill_ellipse(X(7.75f), Y(10.5f), 1.25f * sc, 1.25f * sc, col);
         }
         break;
     }
     case ICON_CHEVRON_DOWN: {
-        float pts[6] = {px(0.24f), py(0.38f), px(0.50f), py(0.64f), px(0.76f), py(0.38f)};
-        polyline(pts, 3, col, w);
-        break;
-    }
-    case ICON_TRASH: {
-        line(px(0.16f), py(0.28f), px(0.84f), py(0.28f), col, w);
-        line(px(0.38f), py(0.18f), px(0.62f), py(0.18f), col, w);
-        line(px(0.38f), py(0.18f), px(0.38f), py(0.28f), col, w);
-        line(px(0.62f), py(0.18f), px(0.62f), py(0.28f), col, w);
-        float body[4] = {px(0.28f), py(0.36f), px(0.30f), py(0.86f)};
-        polyline(body, 2, col, w);
-        line(px(0.30f), py(0.86f), px(0.70f), py(0.86f), col, w);
-        line(px(0.70f), py(0.86f), px(0.72f), py(0.36f), col, w);
-        line(px(0.43f), py(0.46f), px(0.43f), py(0.74f), col, w * 0.8f);
-        line(px(0.57f), py(0.46f), px(0.57f), py(0.74f), col, w * 0.8f);
+        float pts[6] = {X(3.5f), Y(5.8f), X(8.0f), Y(10.4f), X(12.5f), Y(5.8f)};
+        polyline(pts, 3, col, 1.5f * (size / 14.0f));
         break;
     }
     case ICON_IMAGE: {
-        stroke_round(mkrect(px(0.10f), py(0.20f), px(0.90f), py(0.80f)), size * 0.1f, col, w);
-        fill_ellipse(px(0.34f), py(0.40f), size * 0.07f, size * 0.07f, col);
-        float hill[8] = {px(0.16f), py(0.72f), px(0.40f), py(0.50f), px(0.56f), py(0.64f),
-                         px(0.68f), py(0.54f)};
-        polyline(hill, 4, col, w);
-        line(px(0.68f), py(0.54f), px(0.86f), py(0.72f), col, w);
+        stroke_round(mkrect(X(2.3f), Y(2.8f), X(13.7f), Y(13.2f)), 2.0f * sc, col, w);
+        stroke_ellipse(X(5.65f), Y(6.15f), 1.05f * sc, 1.05f * sc, col, w);
+        float hill[10] = {X(2.8f),  Y(12.4f), X(6.8f),  Y(8.6f),  X(9.4f),  Y(11.0f),
+                          X(11.2f), Y(9.3f),  X(13.3f), Y(12.4f)};
+        polyline(hill, 5, col, w);
         break;
     }
-    case ICON_SETTINGS: {
-        stroke_ellipse(cx, cy, size * 0.17f, size * 0.17f, col, w);
-        for (int i = 0; i < 8; ++i) {
-            float a = (float)i * 3.14159265f / 4.0f;
-            float c = cosf(a), s = sinf(a);
-            line(cx + c * size * 0.28f, cy + s * size * 0.28f, cx + c * size * 0.42f,
-                 cy + s * size * 0.42f, col, w);
-        }
-        break;
-    }
-    case ICON_INFO: {
-        stroke_ellipse(cx, cy, size * 0.38f, size * 0.38f, col, w);
-        fill_ellipse(cx, cy - size * 0.19f, size * 0.055f, size * 0.055f, col);
-        line(cx, cy - size * 0.05f, cx, cy + size * 0.22f, col, w * 1.2f);
-        break;
-    }
-    case ICON_REFRESH: {
-        arc(cx, cy, size * 0.32f, 40.0f, 280.0f, col, w);
-        float ex = cx + cosf(40.0f * 3.14159265f / 180.0f) * size * 0.32f;
-        float ey = cy + sinf(40.0f * 3.14159265f / 180.0f) * size * 0.32f;
-        line(ex, ey, ex - size * 0.05f, ey - size * 0.18f, col, w);
-        line(ex, ey, ex + size * 0.17f, ey + size * 0.03f, col, w);
+    case ICON_TRASH: {
+        seg(2.8f, 4.4f, 13.2f, 4.4f);
+        seg(6.2f, 2.6f, 9.8f, 2.6f);
+        float body[8] = {X(4.2f), Y(4.6f), X(4.8f), Y(13.2f), X(11.2f), Y(13.2f), X(11.8f), Y(4.6f)};
+        polyline(body, 4, col, w);
+        seg(6.8f, 7.0f, 6.8f, 11.0f);
+        seg(9.2f, 7.0f, 9.2f, 11.0f);
         break;
     }
     case ICON_EXTERNAL: {
-        float pts[6] = {px(0.40f), py(0.16f), px(0.84f), py(0.16f), px(0.84f), py(0.60f)};
-        polyline(pts, 3, col, w);
-        line(px(0.84f), py(0.16f), px(0.46f), py(0.54f), col, w);
-        float box[6] = {px(0.60f), py(0.34f), px(0.24f), py(0.34f), px(0.24f), py(0.84f)};
-        polyline(box, 3, col, w);
-        line(px(0.24f), py(0.84f), px(0.74f), py(0.84f), col, w);
+        float box[10] = {X(7.2f),  Y(3.4f),  X(3.4f),  Y(3.4f),  X(3.4f),  Y(12.6f),
+                         X(12.6f), Y(12.6f), X(12.6f), Y(8.8f)};
+        polyline(box, 5, col, w);
+        seg(8.0f, 8.0f, 13.0f, 3.0f);
+        float arrow[6] = {X(9.6f), Y(3.0f), X(13.0f), Y(3.0f), X(13.0f), Y(6.4f)};
+        polyline(arrow, 3, col, w);
         break;
     }
-    case ICON_DROPZONE: {
-        fill_ellipse(px(0.34f), py(0.72f), size * 0.15f, size * 0.11f, col);
-        line(px(0.48f), py(0.72f), px(0.48f), py(0.20f), col, size * 0.09f);
-        float flag[8] = {px(0.48f), py(0.22f), px(0.80f), py(0.34f), px(0.72f), py(0.46f),
-                         px(0.80f), py(0.58f)};
-        polyline(flag, 4, col, size * 0.075f);
-        line(px(0.80f), py(0.34f), px(0.48f), py(0.34f), col, size * 0.06f);
+    case ICON_SETTINGS: {
+        seg(2.5f, 4.5f, 13.5f, 4.5f);
+        seg(2.5f, 8.0f, 13.5f, 8.0f);
+        seg(2.5f, 11.5f, 13.5f, 11.5f);
+        fill_ellipse(X(6.4f), Y(4.5f), 1.6f * sc, 1.6f * sc, col);
+        fill_ellipse(X(10.6f), Y(8.0f), 1.6f * sc, 1.6f * sc, col);
+        fill_ellipse(X(7.2f), Y(11.5f), 1.6f * sc, 1.6f * sc, col);
+        break;
+    }
+    case ICON_INFO: {
+        stroke_ellipse(X(8.0f), Y(8.0f), 5.8f * sc, 5.8f * sc, col, w);
+        seg(8.0f, 7.3f, 8.0f, 11.0f);
+        fill_ellipse(X(8.0f), Y(5.3f), 0.8f * sc, 0.8f * sc, col);
+        break;
+    }
+    case ICON_SEARCH: {
+        stroke_ellipse(X(6.9f), Y(6.9f), 4.1f * sc, 4.1f * sc, col, w);
+        seg(9.8f, 9.8f, 13.2f, 13.2f);
+        break;
+    }
+    case ICON_REFRESH: {
+        const float thin = 1.5f * sc;
+        const float radius = 4.9f * sc;
+        const float start_deg = -40.0f;
+        const float sweep_deg = 285.0f;
+        const int steps = 28;
+        const float pi = 3.14159265358979323846f;
+        float pts[(28 + 1) * 2];
+        for (int i = 0; i <= steps; ++i) {
+            const float angle = (start_deg + sweep_deg * ((float)i / (float)steps)) * pi / 180.0f;
+            pts[i * 2] = X(8.0f) + radius * cosf(angle);
+            pts[i * 2 + 1] = Y(8.0f) + radius * sinf(angle);
+        }
+        polyline(pts, steps + 1, col, thin);
+        const float end_angle = (start_deg + sweep_deg) * pi / 180.0f;
+        const float bx = X(8.0f) + radius * cosf(end_angle);
+        const float by = Y(8.0f) + radius * sinf(end_angle);
+        const float tx = -sinf(end_angle), ty = cosf(end_angle);
+        const float nx = -ty, ny = tx;
+        const float tipx = bx + tx * 2.6f * sc, tipy = by + ty * 2.6f * sc;
+        const float lx = bx - tx * 0.4f * sc + nx * 1.9f * sc;
+        const float ly = by - ty * 0.4f * sc + ny * 1.9f * sc;
+        const float rx = bx - tx * 0.4f * sc - nx * 1.9f * sc;
+        const float ry = by - ty * 0.4f * sc - ny * 1.9f * sc;
+        float tri[6] = {tipx, tipy, lx, ly, rx, ry};
+        fill_poly(tri, 3, col);
         break;
     }
     default:

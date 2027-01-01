@@ -286,7 +286,16 @@ std::wstring resolve_config_root()
     DWORD len = GetEnvironmentVariableW(L"NCM_OUI_CONFIG_DIR", env, MAX_PATH * 2);
     if (len > 0 && len < MAX_PATH * 2) return std::wstring(env, len);
     std::wstring portable = exe_directory() + L"\\config";
-    if (file_exists(portable + L"\\location.txt")) return portable;
+    std::string marker;
+    if (read_file_bytes(portable + L"\\location.txt", marker)) {
+        size_t a = marker.find_first_not_of(" \t\r\n");
+        size_t b = marker.find_last_not_of(" \t\r\n");
+        std::string text = a == std::string::npos ? "" : marker.substr(a, b - a + 1);
+        for (auto &c : text) {
+            if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        }
+        if (text == "portable") return portable;
+    }
     return roaming_dir() + L"\\NCM-OUI";
 }
 
@@ -316,6 +325,14 @@ void load_settings(const std::wstring &root, GuiSettings &settings)
         return;
     }
     std::string theme = json_string(doc, "theme", "system");
+    {
+        size_t a = theme.find_first_not_of(" \t\r\n");
+        size_t b = theme.find_last_not_of(" \t\r\n");
+        theme = a == std::string::npos ? "" : theme.substr(a, b - a + 1);
+        for (auto &c : theme) {
+            if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        }
+    }
     settings.theme_mode = theme == "light" ? 1 : (theme == "dark" ? 2 : 0);
     if (json_has(doc, "output_dir")) settings.output_dir = to_wide(json_string(doc, "output_dir", ""));
     if (json_has(doc, "cover_output_dir"))

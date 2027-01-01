@@ -61,7 +61,8 @@ enum UiIcon {
     ICON_REFRESH,
     ICON_EXTERNAL,
     ICON_FOLDER_OPEN,
-    ICON_DROPZONE
+    ICON_DROPZONE,
+    ICON_SEARCH
 };
 
 enum UiButtonKind {
@@ -128,24 +129,39 @@ public:
     RectF clip_rect() const { return has_clip_ ? clip_ : RectF{-1e9f, -1e9f, 1e9f, 1e9f}; }
 
     /* 控件 */
-    float button_width(const std::wstring &label, int icon, float size = 13.0f);
+    float button_width(const std::wstring &label, int icon, int kind = BTN_SECONDARY, float size = 13.0f);
     void button(RectF r, const std::wstring &label, int icon, int kind, bool enabled, bool active,
                 int action, unsigned long long param = 0);
     void checkbox(RectF box, const std::wstring &label, bool value, bool enabled, int action,
                   unsigned long long param = 0, bool tri_indeterminate = false);
-    float pill_width(const std::wstring &label, float size = 12.0f);
+    float pill_width(const std::wstring &label, float size = 11.5f);
     float pill_at(const std::wstring &label, float x, float cy, uint32_t fg, uint32_t bg,
-                  float size = 12.0f);
-    void pill(RectF r, const std::wstring &label, uint32_t fg, uint32_t bg, float size = 12.0f);
+                  float size = 11.5f);
+    void pill(RectF r, const std::wstring &label, uint32_t fg, uint32_t bg, float size = 11.5f);
     void progress_bar(RectF r, int percent, uint32_t bg, uint32_t fg);
     void icon(int kind, float cx, float cy, float size, uint32_t col);
     void app_mark(float x, float y, float size);
     void scrim(RectF r, int action, unsigned long long param);
 
+    /* 文本框（自绘 Fluent 风格）与 Tooltip */
+    void search_box(RectF r, const std::wstring &value, const std::wstring &hint, bool focused,
+                    bool caret_on, int action, unsigned long long param, int clear_action,
+                    int caret_pos = -1);
+    void text_input(RectF r, const std::wstring &value, const std::wstring &hint, bool enabled,
+                    bool focused, bool caret_on, int caret_pos = -1);
+    void tooltip(RectF r, const std::wstring &text);
+    void clear_tooltips();
+    void draw_tooltip(float client_w, float client_h);
+
 private:
     IDWriteTextFormat *format(float size, bool bold, int align, bool vcenter, bool trim);
     ID2D1StrokeStyle *dash_style();
     void add_region_internal(RectF r, int action, unsigned long long param, int cursor);
+    struct TooltipInfo {
+        RectF rect;
+        std::wstring text;
+    };
+    std::vector<TooltipInfo> tooltips_;
     std::unordered_map<unsigned int, ID2D1SolidColorBrush *> brushes_;
     std::unordered_map<unsigned long long, IDWriteTextFormat *> formats_;
     ID2D1StrokeStyle *dash_ = nullptr;
