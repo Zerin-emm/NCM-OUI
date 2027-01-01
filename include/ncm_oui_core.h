@@ -29,7 +29,7 @@
 extern "C" {
 #endif
 
-#define NCM_OUI_VERSION "0.2.1"
+#define NCM_OUI_VERSION "0.2.2"
 
 /* ---------------- 基础类型 ---------------- */
 
