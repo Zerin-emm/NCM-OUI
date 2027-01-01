@@ -1,8 +1,10 @@
-# NCM-OUI 测试统一入口：CMake 构建（可选）→ core 单元测试（ctest）→ 真实样本 golden 对拍。
-# 用法：pwsh -File tests/run_tests.ps1 [-SkipBuild] [-SkipGolden] [-BuildPreset windows-release]
+# NCM-OUI 测试统一入口：CMake 构建（可选）→ core 单元测试（ctest：core_tests、dll_demo）
+# → 真实样本 golden 对拍 → CLI 端到端测试。
+# 用法：pwsh -File tests/run_tests.ps1 [-SkipBuild] [-SkipGolden] [-SkipCli] [-BuildPreset windows-release]
 param(
     [switch]$SkipBuild,
     [switch]$SkipGolden,
+    [switch]$SkipCli,
     [string]$BuildPreset = 'windows-release'
 )
 
@@ -62,6 +64,20 @@ if (-not $SkipGolden) {
     }
     else {
         Write-Host '[SKIP] golden 对拍（缺少 ncm_fixture_runner.exe 或 tests\golden\golden.json）'
+    }
+}
+
+if (-not $SkipCli) {
+    $cli = Join-Path $repoRoot "build\$BuildPreset\Release\NCM-OUI-CLI.exe"
+    if (Test-Path -LiteralPath $cli) {
+        Write-Host '== CLI 端到端测试 =='
+        & (Join-Path $repoRoot 'tests\cli_tests.ps1') -Cli $cli
+        if ($LASTEXITCODE -ne 0) {
+            $failed++
+        }
+    }
+    else {
+        Write-Host '[SKIP] CLI 端到端测试（缺少 NCM-OUI-CLI.exe）'
     }
 }
 

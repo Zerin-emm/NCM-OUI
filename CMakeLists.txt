@@ -16,8 +16,7 @@ endif()
 
 enable_testing()
 
-# ---------------- core（纯 C11 静态库） ----------------
-add_library(ncm_oui_core STATIC
+set(NCM_CORE_SOURCES
     core/util/ncm_util.c
     core/json/ncm_json.c
     core/crypto/ncm_crypto.c
@@ -32,15 +31,39 @@ add_library(ncm_oui_core STATIC
     core/convert/ncm_convert.c
     core/convert/ncm_session.c
 )
+
+# ---------------- core（纯 C11 静态库） ----------------
+add_library(ncm_oui_core STATIC ${NCM_CORE_SOURCES})
 set_property(TARGET ncm_oui_core PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
 target_include_directories(ncm_oui_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(ncm_oui_core PUBLIC winhttp shell32)
 target_compile_definitions(ncm_oui_core PRIVATE NCM_CURRENT_VERSION="${PROJECT_VERSION}")
 
+# ---------------- DLL（NCM-OUI-Core.dll，导出公开 C API） ----------------
+add_library(ncm_oui_core_dll SHARED ${NCM_CORE_SOURCES})
+set_target_properties(ncm_oui_core_dll PROPERTIES OUTPUT_NAME "NCM-OUI-Core")
+set_property(TARGET ncm_oui_core_dll PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+target_include_directories(ncm_oui_core_dll PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(ncm_oui_core_dll PRIVATE winhttp shell32)
+target_compile_definitions(ncm_oui_core_dll PRIVATE NCM_OUI_BUILD_DLL NCM_CURRENT_VERSION="${PROJECT_VERSION}")
+target_link_options(ncm_oui_core_dll PRIVATE $<$<CONFIG:Release>:/OPT:REF /OPT:ICF /LTCG>)
+
+# ---------------- CLI（NCM-OUI-CLI.exe，静态链接 core） ----------------
+add_executable(ncm_oui_cli cli/main.c)
+set_target_properties(ncm_oui_cli PROPERTIES OUTPUT_NAME "NCM-OUI-CLI")
+set_property(TARGET ncm_oui_cli PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+target_link_libraries(ncm_oui_cli PRIVATE ncm_oui_core advapi32)
+target_link_options(ncm_oui_cli PRIVATE $<$<CONFIG:Release>:/OPT:REF /OPT:ICF /LTCG>)
+
 # ---------------- 测试 ----------------
 add_executable(ncm_core_tests tests/core/test_main.c)
 target_link_libraries(ncm_core_tests PRIVATE ncm_oui_core)
 add_test(NAME core_tests COMMAND ncm_core_tests)
+
+add_executable(dll_demo tests/dll-demo.c)
+target_include_directories(dll_demo PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(dll_demo PRIVATE ncm_oui_core_dll)
+add_test(NAME dll_demo COMMAND dll_demo WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
 # 对拍辅助工具（非产品 CLI，仅用于 tests/compare.ps1）
 add_executable(ncm_fixture_runner tests/fixture_runner.c)

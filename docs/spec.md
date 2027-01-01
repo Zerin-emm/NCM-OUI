@@ -64,37 +64,57 @@ Phase 0 体积/内存基线（Win32 + Direct2D/DirectWrite PoC，960×640、1002
 
 ## 2. CLI 契约（NCM-OUI-CLI.exe）
 
-- 子命令：`convert PATH...`、`info PATH...`、`export-cover PATH...`、`detect`、`config show|path`（`config` 仅展示内置默认与生效参数，不读写本地配置）。
-- `export-cover` 子命令必须显式指定输出目录 `-o/--output DIR`，未指定则参数错误（退出码 2，输出 ERROR）；不询问、不使用默认目录。
-- `convert` 参数：`-o/--output DIR`、`--threads N`、`--layout`、`--template`、`--name-format`、`--conflict`、`--source-cleanup`、`--tags/--no-tags`、`--cover/--no-cover`（写入音乐封面：内嵌）、`--enrich/--no-enrich`、`--replace-existing/--no-replace-existing`、`--save-lyrics`、`--embed-lyrics`、`--translation`、`--romanization`、`--export-cover`（附加导出独立封面：与音频输出同目录同主名）、`--playlist`、`--cover-output-dir DIR`（保留字段）、`--dry-run`、`--json`、`-q/--quiet`、`-v/--verbose`、`--log-file FILE`。已删除 `--album-cover`。
-- 全局：`--version`、`--help`（含各子命令帮助）。
-- 参数合并：内置默认 → 仅显式参数覆盖。
-- 输出：stdout 结果（人类可读或 `--json` 单对象）；stderr 进度/警告/错误。`--json` 时 stdout 仅含 JSON。
+- 子命令：`convert PATH...`、`info PATH...`、`export-cover PATH...`、`detect`、`config show|path`。
+- `config show` 展示内置默认配置（`config_file: null`，含默认输出目录与全部选项）；`config path` 说明 CLI 不读取本地配置文件（无配置文件路径）。CLI 不读写任何本地配置文件。
+- `convert` 参数：`-o/--output DIR`（缺省为系统「音乐」目录 `\NCM Output`）、`--threads N`、`--layout`（current|source|artist-album|playlist|custom）、`--template TPL`、`--name-format`（title|title-artist|artist-title）、`--conflict`（rename|skip|overwrite）、`--source-cleanup`（keep|trash|delete）、`--tags/--no-tags`、`--cover/--no-cover`（写入音乐封面：内嵌）、`--replace-existing/--no-replace-existing`、`--save-lyrics/--no-save-lyrics`、`--embed-lyrics/--no-embed-lyrics`、`--translation/--no-translation`、`--romanization/--no-romanization`、`--export-cover/--no-export-cover`（附加导出独立封面：与音频输出同目录同主名）、`--playlist/--no-playlist`、`--dry-run`。已删除 `--album-cover`。
+- `export-cover` 参数：必须显式指定 `-o/--output DIR`（未指定则退出码 2 且 stderr 输出 `ERROR: 导出封面必须指定输出目录（-o/--output DIR）`）；可选 `--layout`、`--template`、`--name-format`、`--conflict`。无内嵌封面时自动联网获取，失败则该项失败。
+- 全局参数（可出现在子命令前后）：`--json`、`-q/--quiet`、`-v/--verbose`、`--log-file FILE`、`--version`、`--help`（含各子命令 `--help`）。
+- 输出：stdout 结果（人类可读或 `--json` 单对象）；stderr 进度/警告/错误。`--json` 时 stdout 仅含 JSON（字段：`tool/version/command/output_dir/dry_run/cancelled/total/success/skipped/failed/unsupported/planned/duration_ms/playlist/warning/items`，item 为 `source/state/output/message`；`state` 取值 done/skipped/failed/cancelled/unsupported/planned）。
+- 错误/警告前缀：stderr `ERROR: ...`、`WARN: ...`；转换中的 WARN（如联网封面失败）写入 item 的 `message`（文本与 JSON 均有），并在批结束时以 `WARN` 输出。
 - 退出码：0 全部成功；1 存在失败或不支持项；2 参数/路径错误；3 无输入或无可用项；4 输出目录/配置校验失败；130 用户中断（Ctrl+C）。
-- 日志：默认不写日志文件；`--log-file FILE` 时写入详尽日志（脱敏）；`-v` 增加 stderr 诊断。
+- 日志：默认不写日志文件；`--log-file FILE` 写入 UTF-8 带时间戳日志（命令启动、扫描、每项结果、结束汇总）；`-v` 增加 stderr 诊断。
 - 控制台 UTF-8 输出，管道重定向无 `\r` 刷新字符。
 
 ## 3. DLL 契约（NCM-OUI-Core.dll）
 
-头文件 `include/ncm_oui_core.h`，C ABI，UTF-8 字符串，显式分配/释放：
+导出 `include/ncm_oui_core.h` 全部公开 C API（C ABI，UTF-16 宽路径 + UTF-8 文本，显式分配/释放）。导入库 `NCM-OUI-Core.lib`；调用方定义 `NCM_OUI_USE_DLL`（`dllimport`），DLL 自身定义 `NCM_OUI_BUILD_DLL`（`dllexport`），静态库使用无需任何宏。
 
 ```c
-typedef struct ncm_options ncm_options;
-void ncm_options_default(ncm_options *out);
-int  ncm_version(void);
-int  ncm_convert_file(const wchar_t *source, const wchar_t *output_dir,
-                      const ncm_options *opt, ncm_result *out);
-ncm_session *ncm_session_start(const wchar_t *const *sources, size_t count,
-                               const wchar_t *output_dir, const ncm_options *opt);
-int  ncm_session_poll(ncm_session *s, ncm_event *out, int timeout_ms);
-void ncm_session_cancel(ncm_session *s);
-void ncm_session_destroy(ncm_session *s);
-void ncm_set_log_callback(ncm_log_cb cb, void *user);   /* 可选日志回调 */
-void ncm_free(void *p);
+void ncm_options_default(ncm_options *options);
+int  ncm_task_fill_meta(const wchar_t *source, char **out_format,
+                        unsigned long long *out_audio_size, ncm_track_meta *out_meta,
+                        char *err, size_t err_cap);
+int  ncm_convert_one(const ncm_task *task, const ncm_options *options,
+                     const wchar_t *output_directory, ncm_cancel_check cancelled,
+                     void *cancel_user, ncm_progress_cb progress, void *progress_user,
+                     ncm_result *out, char *err, size_t err_cap);
+int  ncm_convert_file(const wchar_t *source, const wchar_t *output_directory,
+                      const ncm_options *options, ncm_result *out, char *err, size_t err_cap);
+int  ncm_export_cover_only(const wchar_t *source, const ncm_track_meta *metadata,
+                           const ncm_options *options, const wchar_t *output_directory,
+                           unsigned index, const wchar_t *input_root, wchar_t **out_path,
+                           char *err, size_t err_cap);
+int  ncm_collect_files(const wchar_t *const *roots, size_t root_count, ncm_file_list *out);
+void ncm_file_list_free(ncm_file_list *list);
+ncm_session *ncm_session_start(const ncm_task *tasks, size_t count, const wchar_t *output_dir,
+                               const ncm_options *options, int threads, char *err, size_t err_cap);
+int  ncm_session_poll(ncm_session *session, ncm_event *out, int timeout_ms);
+void ncm_session_cancel(ncm_session *session);
+void ncm_session_destroy(ncm_session *session);
+void ncm_event_free(ncm_event *event);
+void ncm_track_meta_free(ncm_track_meta *meta);
+void ncm_result_free(ncm_result *result);
+void ncm_warnings_list_free(ncm_warnings_list *warnings);
+void ncm_set_log_callback(ncm_log_cb callback, void *user);
+void ncm_free(void *ptr);
 ```
 
 - 不读取本地配置；调用方 `ncm_options_default()` 后按需改字段即完成覆盖。
-- 不写日志文件；日志通过回调或结果中的 warnings 数组返回。
+- 不写日志文件；日志通过 `ncm_set_log_callback` 或结果 `warnings` 数组返回。
+- 单文件便捷接口 `ncm_convert_file` 自动读取 NCM 元数据（以源文件所在目录为输入根、序号 1）并转换。
+- 独立导出封面 `ncm_export_cover_only` 必须提供非空输出目录（否则失败，err「必须指定封面输出目录」）；无内嵌封面时自动联网获取，失败返回 -1。
+- 批量转换流程：`ncm_collect_files` 扫描 → `ncm_task_fill_meta` 填任务元数据 → `ncm_session_start` / `ncm_session_poll` / `ncm_session_cancel` / `ncm_session_destroy`。
+- 示例与冒烟：`tests/dll-demo.c`（ctest `dll_demo`）。
 
 ## 4. GUI 契约（NCM-OUI.exe，Win32 + Direct2D/DirectWrite 自绘）
 
@@ -121,8 +141,9 @@ void ncm_free(void *p);
 
 ## 7. 测试要求
 
-- 单元测试（core）：AES/RC4/base64 向量、JSON roundtrip、LRC 解析/合并/译文/音译、命名清洗/布局/冲突、tag 写读往返（FLAC/ID3v2/WAV）。
-- golden 对拍：`tests/fixtures` 样本由 Rust 版生成基准（音频哈希、标签字段、封面字节、文件名、LRC、M3U8、CLI JSON/退出码），C 版逐项比对。
-- CLI e2e：参数覆盖默认、`--dry-run`、`--json` 管道解析、冲突 skip、坏文件退出码 1、空目录 3、不存在路径 2、Ctrl+C 130、`--log-file` 生成日志。
-- DLL demo：`tests/dll-demo.c` 调用序列与批量会话。
+- 统一入口：`tests/run_tests.ps1` → 构建 → ctest（`core_tests`、`dll_demo`）→ golden 对拍（`tests/compare.ps1`）→ CLI e2e（`tests/cli_tests.ps1`）；可 `-SkipBuild` / `-SkipGolden` / `-SkipCli`。
+- 单元测试（core）：`ncm_core_tests` 覆盖 AES/RC4/base64、JSON、NCM 解析与解密、标签（FLAC/ID3v2/WAV）、规划与冲突、歌词（本地 + 在线 mock）、探测、更新检查（mock）、转换、会话与在线封面（路由 mock）。
+- golden 对拍：`tests/fixtures` 共 6 个样本（3 个真实 MP3 + 3 个离线合成 FLAC/WAV/无封面 FLAC，合成容器构成对齐本地真实 NCM 统计）；Rust 旧版 CLI 生成 `tests/golden/golden.json`；比对 audio/tagged/broken 三场景的退出码、文件名集合、音频负载 SHA256（MP3 去 ID3v2、FLAC 去 metadata blocks、WAV 去 ID3 chunk）、`.lrc`/`.m3u8` 文本并交叉校验标签写入未改变音频负载。
+- CLI e2e（`tests/cli_tests.ps1`）：版本/帮助、参数错误（未知选项/子命令/不存在路径 2、空目录 3、非法模板 4）、坏文件 1、`--dry-run`、`--json` 解析与无 `\r`、冲突 skip、参数覆盖（`--no-cover --export-cover --save-lyrics --name-format title`）、`export-cover`（缺 `-o` 报错 2、导出成功、路径/空目录错误）、`info`/`detect`/`config`、`-q`、`--log-file`。Ctrl+C（130）需真实控制台手工验证。
+- DLL demo：`tests/dll-demo.c`（ctest `dll_demo`）覆盖 `ncm_options_default`、`ncm_convert_file`、`ncm_collect_files` + `ncm_task_fill_meta` + 批量会话事件。
 - GUI 冒烟：窗口截图对照现版逐屏；1002 文件批量；黑白主题；右键菜单/单实例；体积与空窗内存达标（GUI ≤1.5MB、CLI ≤500KB、zip ≤1MB、空窗 WorkSet ≤60MB）。

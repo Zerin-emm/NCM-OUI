@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "../../include/ncm_oui_core.h"
+
 /* 动态字节缓冲（也用作 UTF-8 字符串构造器） */
 typedef struct ncm_buf {
     uint8_t *data;
@@ -41,12 +43,8 @@ void ncm_warnings_init(ncm_warnings_list *warnings);
 void ncm_warnings_free(ncm_warnings_list *warnings);
 int ncm_warnings_push(ncm_warnings_list *warnings, const char *fmt, ...);
 
-/* 日志回调（level：0=info 1=warn 2=error）；默认无输出 */
-#ifndef NCM_LOG_CB_DEFINED
-#define NCM_LOG_CB_DEFINED
-typedef void (*ncm_log_cb)(int level, const char *message, void *user);
-#endif
-void ncm_set_log_callback(ncm_log_cb callback, void *user);
+/* 日志回调（level：0=info 1=warn 2=error）；默认无输出。
+ * ncm_log_cb 与 ncm_set_log_callback 声明位于公开头 ncm_oui_core.h。 */
 void ncm_log_message(int level, const char *fmt, ...);
 
 #endif /* NCM_UTIL_H */

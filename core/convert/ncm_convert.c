@@ -115,6 +115,23 @@ static int ensure_dir_wide(const wchar_t *path)
     return ok;
 }
 
+static wchar_t *parent_dir_of(const wchar_t *path)
+{
+    size_t len = wcslen(path);
+    size_t cut = len;
+    while (cut > 0 && path[cut - 1] != L'\\' && path[cut - 1] != L'/') cut--;
+    while (cut > 1 && (path[cut - 1] == L'\\' || path[cut - 1] == L'/') &&
+           !(cut == 3 && path[1] == L':')) {
+        cut--;
+    }
+    if (cut == 0) cut = len;
+    wchar_t *out = (wchar_t *)malloc((cut + 1) * sizeof(wchar_t));
+    if (!out) return NULL;
+    memcpy(out, path, cut * sizeof(wchar_t));
+    out[cut] = 0;
+    return out;
+}
+
 static char *file_name_utf8(const wchar_t *path)
 {
     const wchar_t *name = path;
@@ -615,6 +632,38 @@ fail:
     free(desired);
     ncm_warnings_free(&warnings);
     return -1;
+}
+
+int ncm_convert_file(const wchar_t *source, const wchar_t *output_directory,
+                     const ncm_options *options, ncm_result *out, char *err, size_t err_cap)
+{
+    if (out) memset(out, 0, sizeof(*out));
+    if (!source || !output_directory || !options || !out) {
+        ncm_set_error(err, err_cap, "转换参数无效");
+        return -1;
+    }
+    ncm_task task;
+    memset(&task, 0, sizeof(task));
+    task.id = 1;
+    task.index = 1;
+    task.source = source;
+    char *fmt = NULL;
+    unsigned long long audio_size = 0;
+    if (ncm_task_fill_meta(source, &fmt, &audio_size, &task.metadata, err, err_cap) != 0) {
+        ncm_track_meta_free(&task.metadata);
+        free(fmt);
+        return -1;
+    }
+    task.audio_format = fmt;
+    task.audio_size = audio_size;
+    wchar_t *root = parent_dir_of(source);
+    task.input_root = root ? root : source;
+    int rc = ncm_convert_one(&task, options, output_directory, NULL, NULL, NULL, NULL, out, err,
+                             err_cap);
+    free((void *)task.audio_format);
+    ncm_track_meta_free(&task.metadata);
+    free(root);
+    return rc;
 }
 
 /* ================= 仅导出封面 ================= */

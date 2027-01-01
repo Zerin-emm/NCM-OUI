@@ -5,12 +5,25 @@
  * 约定：
  *  - 路径使用 UTF-16 宽字符串（Windows 原生），文本字段与提示使用 UTF-8；
  *  - 字符串参数在调用期间有效即可（会话 API 内部会深拷贝任务与选项）；
- *  - 返回的字符串/缓冲区均通过对应 free 函数释放。
+ *  - 返回的字符串/缓冲区均通过对应 free 函数释放；
+ *  - 封面：优先使用 NCM 内嵌封面，没有时自动联网获取网易云专辑封面（免登录）。
  */
 
 #include <stddef.h>
 #include <stdint.h>
 #include <wchar.h>
+
+#if defined(_WIN32)
+#if defined(NCM_OUI_BUILD_DLL)
+#define NCM_OUI_API __declspec(dllexport)
+#elif defined(NCM_OUI_USE_DLL)
+#define NCM_OUI_API __declspec(dllimport)
+#else
+#define NCM_OUI_API
+#endif
+#else
+#define NCM_OUI_API
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -29,14 +42,14 @@ typedef struct ncm_warnings_list {
 } ncm_warnings_list;
 #endif
 
-void ncm_warnings_list_free(ncm_warnings_list *warnings);
+NCM_OUI_API void ncm_warnings_list_free(ncm_warnings_list *warnings);
 
 #ifndef NCM_LOG_CB_DEFINED
 #define NCM_LOG_CB_DEFINED
 /* 日志回调：level 0=info 1=warn 2=error；message 为 UTF-8 且仅在回调期间有效 */
 typedef void (*ncm_log_cb)(int level, const char *message, void *user);
 #endif
-void ncm_set_log_callback(ncm_log_cb callback, void *user);
+NCM_OUI_API void ncm_set_log_callback(ncm_log_cb callback, void *user);
 
 /* ---------------- 选项（内置默认 + 显式覆盖） ---------------- */
 
@@ -59,7 +72,7 @@ typedef struct ncm_options {
     const wchar_t *cover_output_dir; /* 保留字段（独立导出封面目录）；默认 NULL */
 } ncm_options;
 
-void ncm_options_default(ncm_options *options);
+NCM_OUI_API void ncm_options_default(ncm_options *options);
 
 /* ---------------- 任务与元数据 ---------------- */
 
@@ -77,7 +90,7 @@ typedef struct ncm_track_meta {
     unsigned long long duration_ms;
 } ncm_track_meta;
 
-void ncm_track_meta_free(ncm_track_meta *meta);
+NCM_OUI_API void ncm_track_meta_free(ncm_track_meta *meta);
 
 typedef struct ncm_task {
     unsigned long long id;
@@ -89,6 +102,12 @@ typedef struct ncm_task {
     ncm_track_meta metadata;
 } ncm_task;
 
+/* 读取 .ncm 并填充任务元数据（供批量会话 / 单文件接口构造 ncm_task）。
+ * 成功返回 0；失败返回 -1 并在 err 中说明原因（此时 out_meta 仍为可安全释放的空元数据）。 */
+NCM_OUI_API int ncm_task_fill_meta(const wchar_t *source, char **out_format,
+                                   unsigned long long *out_audio_size, ncm_track_meta *out_meta,
+                                   char *err, size_t err_cap);
+
 /* ---------------- 单文件转换 ---------------- */
 
 typedef struct ncm_result {
@@ -99,22 +118,30 @@ typedef struct ncm_result {
     ncm_warnings_list warnings;
 } ncm_result;
 
-void ncm_result_free(ncm_result *result);
+NCM_OUI_API void ncm_result_free(ncm_result *result);
 
 typedef int (*ncm_cancel_check)(void *user);
 typedef void (*ncm_progress_cb)(int percent, void *user);
 
 /* 转换单个文件；成功返回 0 并填充 out，失败返回 -1 并写 err */
-int ncm_convert_one(const ncm_task *task, const ncm_options *options,
-                    const wchar_t *output_directory, ncm_cancel_check cancelled, void *cancel_user,
-                    ncm_progress_cb progress, void *progress_user, ncm_result *out, char *err,
-                    size_t err_cap);
+NCM_OUI_API int ncm_convert_one(const ncm_task *task, const ncm_options *options,
+                                const wchar_t *output_directory, ncm_cancel_check cancelled,
+                                void *cancel_user, ncm_progress_cb progress, void *progress_user,
+                                ncm_result *out, char *err, size_t err_cap);
 
-/* 仅导出封面；成功返回 0 并返回输出路径（调用方 free） */
-int ncm_export_cover_only(const wchar_t *source, const ncm_track_meta *metadata,
-                          const ncm_options *options, const wchar_t *output_directory,
-                          unsigned index, const wchar_t *input_root, wchar_t **out_path,
-                          char *err, size_t err_cap);
+/* 单文件便捷转换：自动读取源 NCM 元数据并以源文件所在目录为输入根、序号 1 调用转换；
+ * 成功返回 0 并填充 out，失败返回 -1 并写 err */
+NCM_OUI_API int ncm_convert_file(const wchar_t *source, const wchar_t *output_directory,
+                                 const ncm_options *options, ncm_result *out, char *err,
+                                 size_t err_cap);
+
+/* 仅导出封面（独立「导出封面」操作）：必须提供非空 output_directory；
+ * 无内嵌封面时自动联网获取，失败返回 -1。成功返回 0 并返回输出路径（调用方 free） */
+NCM_OUI_API int ncm_export_cover_only(const wchar_t *source, const ncm_track_meta *metadata,
+                                      const ncm_options *options,
+                                      const wchar_t *output_directory, unsigned index,
+                                      const wchar_t *input_root, wchar_t **out_path, char *err,
+                                      size_t err_cap);
 
 /* ---------------- 扫描 ---------------- */
 
@@ -129,10 +156,11 @@ typedef struct ncm_file_list {
     size_t cap;
 } ncm_file_list;
 
-void ncm_file_list_free(ncm_file_list *list);
+NCM_OUI_API void ncm_file_list_free(ncm_file_list *list);
 
 /* 收集给定路径（文件或目录递归）下的 .ncm 文件；返回 0 */
-int ncm_collect_files(const wchar_t *const *roots, size_t root_count, ncm_file_list *out);
+NCM_OUI_API int ncm_collect_files(const wchar_t *const *roots, size_t root_count,
+                                  ncm_file_list *out);
 
 /* ---------------- 批量转换会话（线程池 + 事件） ---------------- */
 
@@ -162,21 +190,22 @@ typedef struct ncm_event {
     char *warning;           /* BATCH_DONE：警告（malloc，可空） */
 } ncm_event;
 
-void ncm_event_free(ncm_event *event);
+NCM_OUI_API void ncm_event_free(ncm_event *event);
 
 typedef struct ncm_session ncm_session;
 
 /* threads <= 0 使用默认策略（最多 4 且不超过 CPU 核数） */
-ncm_session *ncm_session_start(const ncm_task *tasks, size_t count, const wchar_t *output_dir,
-                               const ncm_options *options, int threads, char *err, size_t err_cap);
+NCM_OUI_API ncm_session *ncm_session_start(const ncm_task *tasks, size_t count,
+                                           const wchar_t *output_dir, const ncm_options *options,
+                                           int threads, char *err, size_t err_cap);
 /* 轮询事件：1=读取到事件；0=超时；-1=会话已结束且无更多事件 */
-int ncm_session_poll(ncm_session *session, ncm_event *out, int timeout_ms);
-void ncm_session_cancel(ncm_session *session);
-void ncm_session_destroy(ncm_session *session);
+NCM_OUI_API int ncm_session_poll(ncm_session *session, ncm_event *out, int timeout_ms);
+NCM_OUI_API void ncm_session_cancel(ncm_session *session);
+NCM_OUI_API void ncm_session_destroy(ncm_session *session);
 
 /* ---------------- 通用 ---------------- */
 
-void ncm_free(void *ptr);
+NCM_OUI_API void ncm_free(void *ptr);
 
 #ifdef __cplusplus
 }
