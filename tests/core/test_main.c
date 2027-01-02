@@ -1687,7 +1687,7 @@ static void test_update(void)
     CHECK(ncm_update_is_newer("0.1.10", "0.1.9"));
     CHECK(!ncm_update_is_newer("v0.1.0-beta", "0.1.0"));
     CHECK(ncm_update_is_newer("v1.0.0-rc1", "0.9.9"));
-    CHECK(ncm_update_is_newer("0.2.4", NCM_CURRENT_VERSION));
+    CHECK(ncm_update_is_newer("0.2.5", NCM_CURRENT_VERSION));
     CHECK(!ncm_update_is_newer("0.2.0", NCM_CURRENT_VERSION));
 
     char buf[256];
@@ -1713,14 +1713,14 @@ static void test_update(void)
     {
         ncm_release_info info;
         char err[256] = {0};
-        net_mock_reply(200, "{\"tag_name\":\"v0.2.4\",\"html_url\":\"https://github.com/Zerin-emm/NCM-OUI/releases/tag/v0.2.4\"}");
+        net_mock_reply(200, "{\"tag_name\":\"v0.2.5\",\"html_url\":\"https://github.com/Zerin-emm/NCM-OUI/releases/tag/v0.2.5\"}");
         int rc = ncm_update_check_latest(&info, err, sizeof(err));
         CHECK(rc == 0);
         CHECK(g_net_mock.calls == 1);
         CHECK_STR(g_net_mock.last_url, NCM_RELEASES_API);
         CHECK(g_net_mock.saw_accept == 1 && g_net_mock.saw_github_version == 1);
-        CHECK_STR(info.tag_name, "v0.2.4");
-        CHECK_STR(info.html_url, "https://github.com/Zerin-emm/NCM-OUI/releases/tag/v0.2.4");
+        CHECK_STR(info.tag_name, "v0.2.5");
+        CHECK_STR(info.html_url, "https://github.com/Zerin-emm/NCM-OUI/releases/tag/v0.2.5");
         CHECK(info.update_available == 1);
         ncm_release_info_free(&info);
 
